@@ -1,0 +1,6 @@
+{
+  "versionCode": 3,
+  "versionName": "1.2",
+  "zipUrl": "https://github.com/shibosuyalsp/shibosuya/releases/download/v1.2/SysCfgCompat-1.2.apk",
+  "changelog": "v1.2: scope hint -> system; copy Bundle instead of mutating shared NULL_SETTING_BUNDLE; add ContentProvider.call 4-arg + attachInfo late-binding hooks"
+}
