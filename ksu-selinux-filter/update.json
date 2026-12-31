@@ -1,6 +1,6 @@
 {
-  "version": "v2.1.12",
-  "versionCode": 2112,
-  "zip_url": "https://github.com/shibosuya/shibosuya/releases/download/v2.1.12/ksu-selinux-filter-v2.1.12-universal.zip",
-  "changelog": "v2.1.12: 修 xperms 定长跳过(1026字节)/修复 workflow 路径触发 CI 全量重编 9 个 .ko。v2.1.12: 修 xperms 变长跳过(6+4*len)/pr_info_ratelimited 裸换行编译错误，触发 CI 重编 9 个 .ko。v2.1.10: 修 xperms 掩码(0xE000)/cred 字段名/ KGSL 默认关文档统一+失败日志/删除无效清空操作。v2.1.9: 修 seqno 死代码/短域名 guard/默认关 KGSL(防 sleep-in-atomic)/freestanding 状态页泄漏/ABI 自检/EN 锁竞态/文档一致 + sepolicy-diff 健壮性(reader 下溢/xperms/munmap)。v2.1.9: 修复 avd.seqno 归一化死代码(5字段/4空格); 修复 KGSL sleep-in-atomic(copy_to_user_nofault); 修复假状态页泄漏含 freestanding(__free_pages); 修复 smaps Scudo 越界(scudo->alloc); 重编 sepolicy-diff。v2.1.7: action 热卸载恢复 feature 4；rules 写入加 mkdir 原子锁防并发截断；强制包含 customize.sh"
+  "version": "v2.1.13",
+  "versionCode": 2113,
+  "zip_url": "https://github.com/shibosuya/shibosuya/releases/download/v2.1.13/ksu-selinux-filter-v2.1.13-universal.zip",
+  "changelog": "v2.1.13: 修 5.10/5.15 编译失败(copy_to_user_nofault 是 Linux 5.19+ API，加版本守卫 + C90 声明前移)。\nv2.1.13: 修 xperms 定长跳过(1026字节)/修复 workflow 路径触发 CI 全量重编 9 个 .ko。v2.1.13: 修 xperms 变长跳过(6+4*len)/pr_info_ratelimited 裸换行编译错误，触发 CI 重编 9 个 .ko。v2.1.10: 修 xperms 掩码(0xE000)/cred 字段名/ KGSL 默认关文档统一+失败日志/删除无效清空操作。v2.1.9: 修 seqno 死代码/短域名 guard/默认关 KGSL(防 sleep-in-atomic)/freestanding 状态页泄漏/ABI 自检/EN 锁竞态/文档一致 + sepolicy-diff 健壮性(reader 下溢/xperms/munmap)。v2.1.9: 修复 avd.seqno 归一化死代码(5字段/4空格); 修复 KGSL sleep-in-atomic(copy_to_user_nofault); 修复假状态页泄漏含 freestanding(__free_pages); 修复 smaps Scudo 越界(scudo->alloc); 重编 sepolicy-diff。v2.1.7: action 热卸载恢复 feature 4；rules 写入加 mkdir 原子锁防并发截断；强制包含 customize.sh"
 }

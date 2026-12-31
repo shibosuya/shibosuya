@@ -614,17 +614,28 @@ static void sf_kgsl_scrub_user(u64 addr, u32 len)
 {
 #ifdef __KERNEL_STD_BUILD__
     char zero[SF_SCRUB_OBJINFO_LEN];
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0)
+    long __nf;
+#endif
 
     if (!addr || !len || len > SF_SCRUB_OBJINFO_LEN)
         return;
     memset(zero, 0, sizeof(zero));
-    /* kretprobe handlers run in atomic context: access_remote_vm() can fault
-     * and sleep (mmap_read_lock / get_user_pages). Use the nofault copy which
-     * disables page faults and never sleeps, returning -EFAULT on absent pages
-     * instead of triggering a "scheduling while atomic" oops. */
-    long __nf = copy_to_user_nofault((void __user *)(unsigned long)addr, zero, len);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0)
+    /* kretprobe handlers run with preemption disabled: access_remote_vm() can
+     * fault and sleep (mmap_read_lock / get_user_pages). copy_to_user_nofault()
+     * (Linux 5.19+) disables page faults and never sleeps, returning a nonzero
+     * byte count on absent pages instead of a "scheduling while atomic" oops. */
+    __nf = copy_to_user_nofault((void __user *)(unsigned long)addr, zero, len);
     if (__nf)
         pr_info_ratelimited("sf_core: kgsl scrub copy_to_user_nofault failed (%ld bytes)", __nf);
+#else
+    /* Linux < 5.19 has no copy_to_user_nofault(); no fault-free user copy is
+     * safely callable from a kretprobe there, so the KGSL scrub degrades to
+     * passive (identical to the freestanding path). */
+    (void)addr;
+    (void)len;
+#endif
 #else
     /* Freestanding prebuilt path: no safe user write shim; interception is
      * counted and logged only (feature degrades to passive). */
