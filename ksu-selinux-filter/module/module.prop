@@ -1,6 +1,6 @@
 id=ksu_sf_core
 name=sf_core
-version=v2.1.13
-versionCode=2113
+version=v2.1.14
+versionCode=2114
 author=shibosuya
 description=无锁原生透传 SELinux 动态差异过滤（by shibosuya）：自动对比出厂与实时策略，14 路探针隔离 App 视图（10 基础 + 4 反检测探针覆盖五项 ID 64-68），已自动关闭内置 feature 4。
