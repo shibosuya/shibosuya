@@ -47,6 +47,8 @@
 
 ## 致谢与协议
 
+- **上游基线**：[wqhlgr888/ksu-selinux-filter](https://github.com/wqhlgr888/ksu-selinux-filter)（v2.0.4：零预设动态策略差异引擎 + 10 路无锁原生透传探针）。
+- 本项目 = 上游基线 + shibosuya 的 `ksu_sf_core`（v2.1.5：+4 路反检测探针，共 14 路，ID 64-69）合并后进行重构优化、增强隐蔽性（v2.1.6 → v2.1.14）。
 - 感谢 [Lun-OS](https://github.com/Lun-OS) 的启发与相关工作支持。
 - 多版本 GKI 云编译环境基于 [Ylarod/ddk](https://github.com/Ylarod/ddk)（`ghcr.io/ylarod/ddk-min`）。
 - 本项目采用 [GPL-2.0](LICENSE) 开源协议。
