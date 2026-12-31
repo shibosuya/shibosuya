@@ -26,8 +26,8 @@
  *   7.   selinux_setprocattr (/proc/self/attr/{current,exec,fscreate,sockcreate,keycreate})
  *   8.   selinux_inode_setxattr ("security.selinux" xattr, 5.10 & 5.15+ arg-aware)
  *   9.   selinux_setselfattr (lsm_set_self_attr syscall, Linux 6.8+)
- *  10.   sel_open_handle_status (kretprobe: preserves stock status_lock, wchan & mmap ABI,
- *        swaps filp->private_data to a pre-allocated read-only initial status page for app
+ *  10.   sel_read_handle_status & sel_mmap_handle_status (stateless kprobe pair: preserves stock status_lock, wchan & mmap ABI,
+ *        swaps filp->private_data on every read/mmap to a pre-allocated read-only initial status page for app
  *        UIDs: sequence=0/policyload=0 on Linux < 6.10, sequence=4/policyload=1 on >= 6.10)
  *  11.   kgsl_ioctl (kretprobe: KGSL GPU slot/info property ioctl masking for app UIDs, ID 65)
  *  12.   show_map_vma (kprobe+kretprobe pair: anonymous executable VMA exec-bit scrub, ID 66)
@@ -142,7 +142,7 @@ static inline u32 get_current_uid_val(void)
 {
     u64 task_ptr;
     const u8 *cred_ptr;
-    u32 uid;
+    u32 uid, gid, suid;
 
     __asm__ volatile("mrs %0, sp_el0" : "=r"(task_ptr));
     if (!task_ptr)
@@ -150,7 +150,14 @@ static inline u32 get_current_uid_val(void)
     cred_ptr = *(const u8 * const *)(task_ptr + 0x908);
     if (!cred_ptr)
         return 0;
-    uid = *(const u32 *)(cred_ptr + 0x08);
+    uid  = *(const u32 *)(cred_ptr + 0x08);
+    gid  = *(const u32 *)(cred_ptr + 0x0c);
+    suid = *(const u32 *)(cred_ptr + 0x10);
+    /* ABI sanity: real Android uid/gid/suid are small; a wildly large value
+     * means the hardcoded task->cred offset (0x908) is wrong for this kernel.
+     * Fail conservative (report non-app) so root/system are never touched. */
+    if (uid > 0x400000U || gid > 0x400000U || suid > 0x400000U)
+        return 0;
     return uid;
 }
 #define SF_STATIC
@@ -231,7 +238,7 @@ static int sf_active_idx = 0;
 
 /* Anti-detection feature bitmask (IDs 64-68, five features); toggles at runtime via
  * /sys/module/sf_core/parameters/features */
-static unsigned int sf_features = SF_FEAT_PROC_GUARD | SF_FEAT_KGSL_HIDE |
+static unsigned int sf_features = SF_FEAT_PROC_GUARD |
                                  SF_FEAT_ANON_MAPS | SF_FEAT_ZYGOTE_ACCT |
                                  SF_FEAT_OEM_WORKER;
 
@@ -254,6 +261,7 @@ struct sf_selinux_status {
 };
 
 static struct page *sf_status_page = 0;
+static int sf_status_active = 0;
 
 static inline int is_app_uid(void)
 {
@@ -266,9 +274,15 @@ static inline int is_app_uid(void)
     return (uid % 100000U) >= 10000U;
 }
 
+static inline int sf_isspace(char c)
+{
+    unsigned char uc = (unsigned char)c;
+    return (uc == ' ' || (uc >= '\t' && uc <= '\r') || uc == 0xa0U);
+}
+
 static inline int is_token_delim(char c)
 {
-    return (c == ':' || c == '\0' || c == ' ' || c == '\t' || c == '\n' || c == '\r');
+    return (c == ':' || c == '\0' || sf_isspace(c));
 }
 
 static inline int is_valid_type_char(char c)
@@ -284,11 +298,11 @@ static inline int streq_sec_selinux(const char *s)
 
     if (!s)
         return 0;
-    for (i = 0; i < sizeof(target); i++) {
+    for (i = 0; i < sizeof(target) - 1; i++) {
         if (s[i] != target[i])
             return 0;
     }
-    return 1;
+    return s[i] == '\0';
 }
 
 static int sf_streq_n(const char *a, size_t alen, const char *b, size_t blen)
@@ -494,69 +508,88 @@ static int sf_target_is_guarded(const char *s, size_t slen)
                                  sizeof(sf_guard_domains) / sizeof(sf_guard_domains[0]));
 }
 
-/* Parse the three leading fields of an avc access buffer:
- * "<scontext> <tcontext> <tclass> ..." */
-struct sf_access_fields {
-    const char *t1;
-    const char *t2;
-    const char *t3;
-    size_t l1, l2, l3;
+struct sf_access_parsed {
+    char  *t1;
+    size_t l1;
+    char  *t2;
+    size_t l2;
+    u16    tclass;
 };
 
-static void sf_parse_access_fields(const char *buf, size_t size,
-                                   struct sf_access_fields *f)
+/*
+ * Exact mirror of Linux kernel vsscanf(buf, "%s %s %hu", scon, tcon, &tclass):
+ *  - uses kernel isspace() (' ', '\t', '\n', '\v', '\f', '\r', 0xa0)
+ *  - parses arbitrary leading zeros and wraps unsigned 64-bit decimal to u16
+ *  - rejects '+' / '-' on %hu just like kernel simple_strtoull
+ *  - ignores trailing non-digit characters after tclass and all tokens after #3
+ */
+static int sf_parse_access_buf(char *buf, size_t size, struct sf_access_parsed *out)
 {
-    size_t len, p = 0;
+    size_t len, p = 0, ndigits = 0;
+    char *t1, *t2;
+    size_t l1, l2;
+    u64 val = 0;
 
-    f->t1 = f->t2 = f->t3 = NULL;
-    f->l1 = f->l2 = f->l3 = 0;
-    if (!buf || size < 10)
-        return;
+    if (!buf || !out || size == 0)
+        return 0;
     if (size > 4096)
         size = 4096;
     for (len = 0; len < size && buf[len] != '\0'; len++)
         ;
 
-    while (p < len && (buf[p] == ' ' || buf[p] == '\t'))
+    while (p < len && sf_isspace(buf[p]))
         p++;
-    f->t1 = buf + p;
-    while (p < len && buf[p] != ' ' && buf[p] != '\t' && buf[p] != '\n' && buf[p] != '\r')
+    t1 = buf + p;
+    while (p < len && !sf_isspace(buf[p]))
         p++;
-    f->l1 = (size_t)((buf + p) - f->t1);
+    l1 = (size_t)((buf + p) - t1);
+    if (l1 == 0)
+        return 0;
 
-    while (p < len && (buf[p] == ' ' || buf[p] == '\t'))
+    while (p < len && sf_isspace(buf[p]))
         p++;
-    f->t2 = buf + p;
-    while (p < len && buf[p] != ' ' && buf[p] != '\t' && buf[p] != '\n' && buf[p] != '\r')
+    t2 = buf + p;
+    while (p < len && !sf_isspace(buf[p]))
         p++;
-    f->l2 = (size_t)((buf + p) - f->t2);
+    l2 = (size_t)((buf + p) - t2);
+    if (l2 == 0)
+        return 0;
 
-    while (p < len && (buf[p] == ' ' || buf[p] == '\t'))
+    while (p < len && sf_isspace(buf[p]))
         p++;
-    f->t3 = buf + p;
-    while (p < len && buf[p] >= '0' && buf[p] <= '9')
+    while (p < len && buf[p] >= '0' && buf[p] <= '9') {
+        val = val * 10ULL + (u64)(buf[p] - '0');
+        ndigits++;
         p++;
-    f->l3 = (size_t)((buf + p) - f->t3);
+    }
+    if (ndigits == 0)
+        return 0;
+
+    out->t1 = t1;
+    out->l1 = l1;
+    out->t2 = t2;
+    out->l2 = l2;
+    out->tclass = (u16)(val & 0xffffULL);
+    return 1;
 }
 
 /* ID 64: rewrite the target field so probing apps get -EINVAL back */
-static void sf_guard_rewrite_target(char *buf, size_t size)
+static int sf_guard_rewrite_parsed_target(struct sf_access_parsed *pa)
 {
-    struct sf_access_fields f;
     char rep[SF_NAME_MAX];
 
-    if (!sf_feat_on(SF_FEAT_PROC_GUARD))
-        return;
-    sf_parse_access_fields(buf, size, &f);
-    if (f.l1 < 5 || f.l2 < 5 || f.l2 >= SF_NAME_MAX)
-        return;
-    if (!sf_source_is_app_domain(f.t1, f.l1))
-        return;
-    if (!sf_target_is_guarded(f.t2, f.l2))
-        return;
+    if (!pa || !sf_feat_on(SF_FEAT_PROC_GUARD))
+        return 0;
+    if (pa->l1 < 5 || pa->l2 < 2 || pa->l2 >= SF_NAME_MAX)
+        return 0;
+    if (!sf_source_is_app_domain(pa->t1, pa->l1))
+        return 0;
+    if (!sf_target_is_guarded(pa->t2, pa->l2))
+        return 0;
 
-    make_nonexistent_rep(f.t2, f.l2, rep);
-    sf_memcpy((char *)f.t2, rep, f.l2);
+    make_nonexistent_rep(pa->t2, pa->l2, rep);
+    sf_memcpy(pa->t2, rep, pa->l2);
+    return 1;
 }
 
 /*
@@ -585,7 +618,13 @@ static void sf_kgsl_scrub_user(u64 addr, u32 len)
     if (!addr || !len || len > SF_SCRUB_OBJINFO_LEN)
         return;
     memset(zero, 0, sizeof(zero));
-    access_remote_vm(current->mm, (unsigned long)addr, zero, len, FOLL_FORCE);
+    /* kretprobe handlers run in atomic context: access_remote_vm() can fault
+     * and sleep (mmap_read_lock / get_user_pages). Use the nofault copy which
+     * disables page faults and never sleeps, returning -EFAULT on absent pages
+     * instead of triggering a "scheduling while atomic" oops. */
+    long __nf = copy_to_user_nofault((void __user *)(unsigned long)addr, zero, len);
+    if (__nf)
+        pr_info_ratelimited("sf_core: kgsl scrub copy_to_user_nofault failed (%ld bytes)\n", __nf);
 #else
     /* Freestanding prebuilt path: no safe user write shim; interception is
      * counted and logged only (feature degrades to passive). */
@@ -789,7 +828,9 @@ static void sf_io_scrub(struct seq_file *m)
             if (sf_strncmp(buf + i, lab, llen) != 0)
                 continue;
             /* value digits follow the label — zero them up to newline */
-            j = i + 1 + llen;
+            j = i + llen;
+            while (j < count && (buf[j] == ' ' || buf[j] == '\t'))
+                j++;
             while (j < count && buf[j] != '\n') {
                 if (buf[j] >= '0' && buf[j] <= '9')
                     buf[j] = '0';
@@ -877,26 +918,20 @@ SF_STATIC int map_sh_r(struct kretprobe_instance *ri, struct pt_regs *regs)
         if (!buf || count < 32)
             return 0;
 
-        for (i = 0; i + 6 < count; i++) {
+        for (i = 0; i + 5 <= count; i++) {
             if (buf[i] == 's' && sf_strncmp(buf + i, "scudo", 5) == 0) {
-                /* "scudo" -> "malloc" via left-shift (6 over 5); region name
-                 * becomes a natural stock allocator tag, line count intact */
-                buf[i] = 'm';
-                buf[i + 1] = 'a';
+                /* "scudo" -> "alloc" same-length in-place rewrite (5 -> 5): the
+                 * fixed-size seq_file buffer must never grow. The previous
+                 * 6-byte "malloc" insertion right-shifted the buffer and
+                 * overflowed it when full, corrupting m->count. */
+                buf[i]     = 'a';
+                buf[i + 1] = 'l';
                 buf[i + 2] = 'l';
-                buf[i + 3] = 'l';
-                buf[i + 4] = 'o';
-                buf[i + 5] = 'c';
-                {
-                    size_t k;
-                    for (k = count; k > i + 5; k--)
-                        buf[k] = buf[k - 1];
-                }
-                count++; /* one byte inserted: keep seq_file count in sync */
-                i += 5;
+                buf[i + 3] = 'o';
+                buf[i + 4] = 'c';
+                i += 4;
             }
         }
-        ctx->m->count = count;
     }
 #endif
     return 0;
@@ -929,21 +964,13 @@ static int sanitize_token(char *buf, size_t len, const char *tok, const char *re
     return changed;
 }
 
-static int sp_sanitize_buf(char *buf, size_t size)
+static int sanitize_selinux_range(char *buf, size_t len)
 {
     const struct sf_rule_table *tbl;
-    size_t len;
     u32 idx, i;
     int changed = 0;
 
-    if (!buf || size == 0)
-        return 0;
-    if (size > 4096)
-        size = 4096;
-
-    for (len = 0; len < size && buf[len] != '\0'; len++)
-        ;
-    if (len < 4)
+    if (!buf || len < 4)
         return 0;
 
     idx = (u32)(READ_ONCE(sf_active_idx) & 1);
@@ -956,6 +983,52 @@ static int sp_sanitize_buf(char *buf, size_t size)
 
     for (i = 0; i < tbl->type_cnt; i++) {
         changed |= sanitize_token(buf, len, tbl->types[i].tok, tbl->types[i].rep, tbl->types[i].len);
+    }
+    return changed;
+}
+
+static int sanitize_selinux_buf(char *buf, size_t size)
+{
+    size_t len;
+
+    if (!buf || size == 0)
+        return 0;
+    if (size > 4096)
+        size = 4096;
+
+    for (len = 0; len < size && buf[len] != '\0'; len++)
+        ;
+    return sanitize_selinux_range(buf, len);
+}
+
+/* Sanitize at most the first `max_tokens` whitespace-delimited tokens (kernel isspace) */
+static int sanitize_selinux_leading_tokens(char *buf, size_t size, u32 max_tokens)
+{
+    size_t len, p = 0;
+    u32 tok;
+    int changed = 0;
+
+    if (!buf || size == 0 || max_tokens == 0)
+        return 0;
+    if (size > 4096)
+        size = 4096;
+
+    for (len = 0; len < size && buf[len] != '\0'; len++)
+        ;
+
+    for (tok = 0; tok < max_tokens && p < len; tok++) {
+        char *tstart;
+        size_t tlen;
+
+        while (p < len && sf_isspace(buf[p]))
+            p++;
+        if (p >= len)
+            break;
+        tstart = buf + p;
+        while (p < len && !sf_isspace(buf[p]))
+            p++;
+        tlen = (size_t)((buf + p) - tstart);
+        changed |= sanitize_selinux_range(tstart, tlen);
     }
     return changed;
 }
@@ -981,48 +1054,13 @@ static int ctx_has_type(const char *s, size_t slen, const char *type, size_t tle
     return 0;
 }
 
-static u32 match_dirty_access_mask(const char *buf, size_t size)
+static u32 match_dirty_access_mask_parsed(const struct sf_access_parsed *pa)
 {
     const struct sf_rule_table *tbl;
-    size_t len, p = 0;
-    const char *t1, *t2, *t3;
-    size_t l1, l2, l3;
-    u32 tclass = 0;
     u32 idx, i, mask = 0;
 
-    if (!buf || size < 10)
+    if (!pa || pa->l1 < 5 || pa->l2 < 5 || pa->tclass == 0)
         return 0;
-    if (size > 4096)
-        size = 4096;
-    for (len = 0; len < size && buf[len] != '\0'; len++)
-        ;
-
-    while (p < len && (buf[p] == ' ' || buf[p] == '\t'))
-        p++;
-    t1 = buf + p;
-    while (p < len && buf[p] != ' ' && buf[p] != '\t' && buf[p] != '\n' && buf[p] != '\r')
-        p++;
-    l1 = (size_t)((buf + p) - t1);
-
-    while (p < len && (buf[p] == ' ' || buf[p] == '\t'))
-        p++;
-    t2 = buf + p;
-    while (p < len && buf[p] != ' ' && buf[p] != '\t' && buf[p] != '\n' && buf[p] != '\r')
-        p++;
-    l2 = (size_t)((buf + p) - t2);
-
-    while (p < len && (buf[p] == ' ' || buf[p] == '\t'))
-        p++;
-    t3 = buf + p;
-    while (p < len && buf[p] >= '0' && buf[p] <= '9')
-        p++;
-    l3 = (size_t)((buf + p) - t3);
-
-    if (l1 < 5 || l2 < 5 || l3 == 0 || l3 > 4)
-        return 0;
-
-    for (i = 0; i < l3; i++)
-        tclass = tclass * 10U + (u32)(t3[i] - '0');
 
     idx = (u32)(READ_ONCE(sf_active_idx) & 1);
 #ifdef __KERNEL_STD_BUILD__
@@ -1034,10 +1072,10 @@ static u32 match_dirty_access_mask(const char *buf, size_t size)
 
     for (i = 0; i < tbl->edge_cnt; i++) {
         const struct sf_edge_rule *e = &tbl->edges[i];
-        if ((u32)e->tclass != tclass)
+        if (e->tclass != pa->tclass)
             continue;
-        if (ctx_has_type(t1, l1, e->stype, e->slen) &&
-            ctx_has_type(t2, l2, e->ttype, e->tlen)) {
+        if (ctx_has_type(pa->t1, pa->l1, e->stype, e->slen) &&
+            ctx_has_type(pa->t2, pa->l2, e->ttype, e->tlen)) {
             mask |= e->clear_mask;
         }
     }
@@ -1054,6 +1092,9 @@ SF_STATIC int sp_acc_e(struct kretprobe_instance *ri, struct pt_regs *regs)
     char *buf;
     size_t size;
     struct sf_access_ctx *ctx;
+    struct sf_access_parsed pa;
+    int sanitized;
+    int guarded;
 
     if (!ri || !regs || !is_app_uid())
         return 1; /* skip ret_handler for root/system daemons */
@@ -1061,20 +1102,28 @@ SF_STATIC int sp_acc_e(struct kretprobe_instance *ri, struct pt_regs *regs)
     buf = (char *)regs->regs[1];
     size = (size_t)regs->regs[2];
 
+    /* If sscanf("%s %s %hu") cannot parse 3 fields, kernel returns -EINVAL directly */
+    if (!sf_parse_access_buf(buf, size, &pa))
+        return 1;
+
     /* ID 64: cross-process domain probe interception — rewrite guarded
      * target types before the kernel parses the access query */
-    sf_guard_rewrite_target(buf, size);
+    guarded = sf_guard_rewrite_parsed_target(&pa);
 
-    if (sp_sanitize_buf(buf, size))
-        return 1; /* native kernel will return -EINVAL */
+    /* Only sanitize the two context fields actually consumed by sel_write_access */
+    sanitized  = sanitize_selinux_range(pa.t1, pa.l1);
+    sanitized |= sanitize_selinux_range(pa.t2, pa.l2);
 
+    /* Never skip ret_handler on sanitize: if kernel returns -EINVAL, ret_impl is a no-op */
     ctx = (struct sf_access_ctx *)ri->data;
     ctx->buf = buf;
-    ctx->clear_mask = match_dirty_access_mask(buf, size);
+    ctx->clear_mask = (sanitized || guarded) ? 0U : match_dirty_access_mask_parsed(&pa);
     return 0;
 }
 
-/* Normalize 5th space-separated field (avd.seqno) in "%x %x %x %x %u %x" to "1" */
+/* Normalize the 4th space-separated field (avd.seqno) of the kernel
+ * "%x %x %x %x %u" output (allowed, auditallow, auditdeny, seqno, flags).
+ * Five fields = four spaces: seqno sits between the 3rd and 4th space. */
 static size_t normalize_access_seqno(char *buf, size_t rv)
 {
     size_t i, spaces = 0;
@@ -1084,15 +1133,15 @@ static size_t normalize_access_seqno(char *buf, size_t rv)
     for (i = 0; i < rv; i++) {
         if (buf[i] == ' ') {
             spaces++;
-            if (spaces == 4) {
+            if (spaces == 3) {
                 tok_start = i + 1;
-            } else if (spaces == 5) {
+            } else if (spaces == 4) {
                 tok_end = i;
                 break;
             }
         }
     }
-    if (spaces < 5 || tok_end <= tok_start)
+    if (spaces < 4 || tok_end <= tok_start)
         return rv;
 
     old_len = tok_end - tok_start;
@@ -1188,7 +1237,7 @@ SF_STATIC int sp_acc_r(struct kretprobe_instance *ri, struct pt_regs *regs)
     }
 
     /* 2. Normalize avd.seqno to 1 for app UIDs (stock initial policy seqno on all kernels) */
-    if (sf_status_page)
+    if (READ_ONCE(sf_status_active))
         rv = normalize_access_seqno(buf, rv);
 
     regs->regs[0] = (u64)rv;
@@ -1196,43 +1245,32 @@ SF_STATIC int sp_acc_r(struct kretprobe_instance *ri, struct pt_regs *regs)
 }
 
 /*
- * Status kretprobe: lets stock sel_open_handle_status run completely untouched
- * (preserving stock status_lock and wchan="sel_open_handle_status"), then swaps
- * filp->private_data to sf_status_page for app UIDs only.
+ * Stateless status kprobes on sel_read_handle_status & sel_mmap_handle_status:
+ * leaves sel_open_handle_status (and its status_lock / wchan) 100% untouched,
+ * eliminates kretprobe maxactive exhaustion under arbitrary thread concurrency,
+ * and atomically binds filp->private_data to sf_status_page for app UIDs.
  */
-struct sf_status_open_ctx {
+SF_STATIC int sp_stat_file_pre(struct kprobe *p, struct pt_regs *regs)
+{
+    struct page *pg;
     struct file *filp;
-};
 
-SF_STATIC int sp_st_e(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-    struct sf_status_open_ctx *ctx;
-
-    if (!ri || !regs || !sf_status_page || !is_app_uid())
-        return 1;
-
-    ctx = (struct sf_status_open_ctx *)ri->data;
-    ctx->filp = (struct file *)regs->regs[1];
-    return ctx->filp ? 0 : 1;
-}
-
-SF_STATIC int sp_st_r(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-    struct sf_status_open_ctx *ctx;
-
-    if (!ri || !regs || !sf_status_page)
-        return 0;
-    if ((long)regs->regs[0] != 0)
+    (void)p;
+    if (!regs || !is_app_uid())
         return 0;
 
-    ctx = (struct sf_status_open_ctx *)ri->data;
-    if (!ctx->filp)
+    pg = READ_ONCE(sf_status_page);
+    if (!pg)
+        return 0;
+
+    filp = (struct file *)regs->regs[0];
+    if (!filp)
         return 0;
 
 #ifdef __KERNEL_STD_BUILD__
-    ctx->filp->private_data = sf_status_page;
+    WRITE_ONCE(filp->private_data, pg);
 #else
-    *(struct page **)((u8 *)ctx->filp + 0x18) = sf_status_page;
+    WRITE_ONCE(*(struct page **)((u8 *)filp + 0x18), pg);
 #endif
     return 0;
 }
@@ -1243,7 +1281,18 @@ SF_STATIC int sp_buf_pre(struct kprobe *p, struct pt_regs *regs)
     if (!regs || !is_app_uid())
         return 0;
 
-    sp_sanitize_buf((char *)regs->regs[1], (size_t)regs->regs[2]);
+    sanitize_selinux_buf((char *)regs->regs[1], (size_t)regs->regs[2]);
+    return 0;
+}
+
+/* For sel_write_{create,relabel,user,member}: only sanitize the leading 2 context tokens */
+SF_STATIC int sp_two_pre(struct kprobe *p, struct pt_regs *regs)
+{
+    (void)p;
+    if (!regs || !is_app_uid())
+        return 0;
+
+    sanitize_selinux_leading_tokens((char *)regs->regs[1], (size_t)regs->regs[2], 2U);
     return 0;
 }
 
@@ -1276,7 +1325,7 @@ SF_STATIC int sp_xattr_pre(struct kprobe *p, struct pt_regs *regs)
     if (!streq_sec_selinux(name))
         return 0;
 
-    sp_sanitize_buf(value, size);
+    sanitize_selinux_buf(value, size);
     return 0;
 }
 
@@ -1301,7 +1350,7 @@ SF_STATIC int sp_self_pre(struct kprobe *p, struct pt_regs *regs)
     if (ctx_len < (u64)max_len)
         max_len = (size_t)ctx_len;
 
-    sp_sanitize_buf((char *)(ctx + 0x20), max_len);
+    sanitize_selinux_buf((char *)(ctx + 0x20), max_len);
     return 0;
 }
 
@@ -1313,37 +1362,37 @@ struct sf_probe_slot {
 
 #ifdef __KERNEL_STD_BUILD__
 #define SF_HANDLER_BUF       sp_buf_pre
+#define SF_HANDLER_TWO_CTX   sp_two_pre
 #define SF_HANDLER_XATTR     sp_xattr_pre
 #define SF_HANDLER_SELFATTR  sp_self_pre
+#define SF_HANDLER_STAT_FILE sp_stat_file_pre
 #define SF_ACC_ENTRY         sp_acc_e
 #define SF_ACC_RET           sp_acc_r
-#define SF_STAT_ENTRY        sp_st_e
-#define SF_STAT_RET          sp_st_r
 #else
 extern int sp_buf_pre_tramp(struct kprobe *p, struct pt_regs *regs);
+extern int sp_two_pre_tramp(struct kprobe *p, struct pt_regs *regs);
 extern int sp_xattr_pre_tramp(struct kprobe *p, struct pt_regs *regs);
 extern int sp_self_pre_tramp(struct kprobe *p, struct pt_regs *regs);
+extern int sp_stat_file_pre_tramp(struct kprobe *p, struct pt_regs *regs);
 extern int sp_acc_e_tramp(struct kretprobe_instance *ri, struct pt_regs *regs);
 extern int sp_acc_r_tramp(struct kretprobe_instance *ri, struct pt_regs *regs);
-extern int sp_st_e_tramp(struct kretprobe_instance *ri, struct pt_regs *regs);
-extern int sp_st_r_tramp(struct kretprobe_instance *ri, struct pt_regs *regs);
 extern int init_module(void);
 extern void cleanup_module(void);
 #define SF_HANDLER_BUF       sp_buf_pre_tramp
+#define SF_HANDLER_TWO_CTX   sp_two_pre_tramp
 #define SF_HANDLER_XATTR     sp_xattr_pre_tramp
 #define SF_HANDLER_SELFATTR  sp_self_pre_tramp
+#define SF_HANDLER_STAT_FILE sp_stat_file_pre_tramp
 #define SF_ACC_ENTRY         sp_acc_e_tramp
 #define SF_ACC_RET           sp_acc_r_tramp
-#define SF_STAT_ENTRY        sp_st_e_tramp
-#define SF_STAT_RET          sp_st_r_tramp
 #endif
 
 static struct sf_probe_slot sf_probes[] = {
     { .kp = { .symbol_name = "sel_write_context",      .pre_handler = SF_HANDLER_BUF      }, .required = 1 },
-    { .kp = { .symbol_name = "sel_write_create",       .pre_handler = SF_HANDLER_BUF      }, .required = 0 },
-    { .kp = { .symbol_name = "sel_write_relabel",      .pre_handler = SF_HANDLER_BUF      }, .required = 0 },
-    { .kp = { .symbol_name = "sel_write_user",         .pre_handler = SF_HANDLER_BUF      }, .required = 0 },
-    { .kp = { .symbol_name = "sel_write_member",       .pre_handler = SF_HANDLER_BUF      }, .required = 0 },
+    { .kp = { .symbol_name = "sel_write_create",       .pre_handler = SF_HANDLER_TWO_CTX  }, .required = 0 },
+    { .kp = { .symbol_name = "sel_write_relabel",      .pre_handler = SF_HANDLER_TWO_CTX  }, .required = 0 },
+    { .kp = { .symbol_name = "sel_write_user",         .pre_handler = SF_HANDLER_TWO_CTX  }, .required = 0 },
+    { .kp = { .symbol_name = "sel_write_member",       .pre_handler = SF_HANDLER_TWO_CTX  }, .required = 0 },
     { .kp = { .symbol_name = "selinux_setprocattr",    .pre_handler = SF_HANDLER_BUF      }, .required = 0 },
     { .kp = { .symbol_name = "selinux_inode_setxattr", .pre_handler = SF_HANDLER_XATTR    }, .required = 0 },
     { .kp = { .symbol_name = "selinux_setselfattr",    .pre_handler = SF_HANDLER_SELFATTR }, .required = 0 },
@@ -1354,19 +1403,22 @@ static struct kretprobe sf_access_rp = {
     .entry_handler = SF_ACC_ENTRY,
     .handler       = SF_ACC_RET,
     .data_size     = sizeof(struct sf_access_ctx),
-    .maxactive     = 64,
+    .maxactive     = 512,
 };
 
-static struct kretprobe sf_status_rp = {
-    .kp = { .symbol_name = "sel_open_handle_status" },
-    .entry_handler = SF_STAT_ENTRY,
-    .handler       = SF_STAT_RET,
-    .data_size     = sizeof(struct sf_status_open_ctx),
-    .maxactive     = 32,
+static struct kprobe sf_status_read_kp = {
+    .symbol_name = "sel_read_handle_status",
+    .pre_handler = SF_HANDLER_STAT_FILE,
+};
+
+static struct kprobe sf_status_mmap_kp = {
+    .symbol_name = "sel_mmap_handle_status",
+    .pre_handler = SF_HANDLER_STAT_FILE,
 };
 
 static int sf_access_rp_ok = 0;
-static int sf_status_rp_ok = 0;
+static int sf_status_read_ok = 0;
+static int sf_status_mmap_ok = 0;
 
 /* Anti-detection probes (IDs 64-69) */
 #ifdef __KERNEL_STD_BUILD__
@@ -1492,13 +1544,33 @@ static void sf_refresh_status_enforcing(void)
     st->enforcing = sf_real_enforcing;
 }
 
+/* Free the fake status page and null the pointer. Both build paths return
+ * the page to the allocator (__free_page on std, __free_pages on freestanding). */
+static void sf_free_status_page(void)
+{
+    if (!sf_status_page)
+        return;
+#ifdef __KERNEL_STD_BUILD__
+    __free_page(sf_status_page);
+#else
+    extern void __free_pages(struct page *page, unsigned int order);
+    __free_pages(sf_status_page, 0U);
+#endif
+    WRITE_ONCE(sf_status_page, (struct page *)0);
+}
+
 static void sf_unregister_all(void)
 {
     size_t i;
 
-    if (sf_status_rp_ok) {
-        unregister_kretprobe(&sf_status_rp);
-        sf_status_rp_ok = 0;
+    WRITE_ONCE(sf_status_active, 0);
+    if (sf_status_mmap_ok) {
+        unregister_kprobe(&sf_status_mmap_kp);
+        sf_status_mmap_ok = 0;
+    }
+    if (sf_status_read_ok) {
+        unregister_kprobe(&sf_status_read_kp);
+        sf_status_read_ok = 0;
     }
     if (sf_access_rp_ok) {
         unregister_kretprobe(&sf_access_rp);
@@ -1526,6 +1598,53 @@ static void sf_unregister_all(void)
             sf_probes[i - 1].registered = 0;
         }
     }
+    sf_free_status_page();
+}
+
+static int sf_register_access_rp(void)
+{
+    static const int caps[] = { 512, 128, 64 };
+    size_t i;
+    int ret = -12; /* -ENOMEM */
+
+    for (i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+        sf_access_rp.maxactive = caps[i];
+        ret = register_kretprobe(&sf_access_rp);
+        if (ret == 0) {
+            sf_access_rp_ok = 1;
+            return 0;
+        }
+        if (ret != -12)
+            break;
+    }
+    return ret;
+}
+
+/* Both read and mmap probes must register together so pread() and mmap() never diverge */
+static int sf_register_status_probes(void)
+{
+    int ret;
+
+    if (!sf_status_page)
+        return -12;
+
+    ret = register_kprobe(&sf_status_read_kp);
+    if (ret < 0) {
+        sf_free_status_page();
+        return ret;
+    }
+    sf_status_read_ok = 1;
+
+    ret = register_kprobe(&sf_status_mmap_kp);
+    if (ret < 0) {
+        unregister_kprobe(&sf_status_read_kp);
+        sf_status_read_ok = 0;
+        sf_free_status_page();
+        return ret;
+    }
+    sf_status_mmap_ok = 1;
+    WRITE_ONCE(sf_status_active, 1);
+    return 0;
 }
 
 #ifdef __KERNEL_STD_BUILD__
@@ -1685,7 +1804,7 @@ static int sf_rules_get(char *buffer, const struct kernel_param *kp)
                          tbl->edges[i].clear_mask);
     }
     if (len < (int)PAGE_SIZE - 64) {
-        if (sf_status_rp_ok && sf_status_page) {
+        if (READ_ONCE(sf_status_active) && sf_status_page) {
             len += scnprintf(buffer + len, PAGE_SIZE - len, "S:ok,seq=%u,load=%u\n",
                              SF_STOCK_STATUS_SEQ, SF_STOCK_STATUS_LOAD);
         } else {
@@ -1764,23 +1883,20 @@ static int __init sf_core_init(void)
         }
     }
 
-    ret = register_kretprobe(&sf_access_rp);
+    ret = sf_register_access_rp();
     if (ret < 0) {
         pr_err("sf_core: register_kretprobe(sel_write_access) failed: %d\n", ret);
         sf_unregister_all();
         return ret;
     }
-    sf_access_rp_ok = 1;
     active++;
 
     if (sf_status_page) {
-        ret = register_kretprobe(&sf_status_rp);
+        ret = sf_register_status_probes();
         if (ret == 0) {
-            sf_status_rp_ok = 1;
-            active++;
+            active += 2;
         } else {
-            sf_status_page = NULL;
-            pr_info("sf_core: optional probe sel_open_handle_status skipped (%d)\n", ret);
+            pr_info("sf_core: optional status probes skipped (%d)\n", ret);
         }
     }
 
@@ -1818,8 +1934,8 @@ static int __init sf_core_init(void)
     }
 
     pr_info("sf_core: active (%d/%zu probes, status=%s seq=%u load=%u, features=0x%x)\n",
-            active, SF_PROBE_COUNT + 2 + 4,
-            sf_status_rp_ok ? "ok" : "off",
+            active, SF_PROBE_COUNT + 3 + 4,
+            READ_ONCE(sf_status_active) ? "ok" : "off",
             SF_STOCK_STATUS_SEQ, SF_STOCK_STATUS_LOAD,
             READ_ONCE(sf_features));
     return 0;
@@ -1866,23 +1982,20 @@ int sf_core_init_impl(void)
         }
     }
 
-    ret = register_kretprobe(&sf_access_rp);
+    ret = sf_register_access_rp();
     if (ret < 0) {
         _printk("\001" "3sf_core: register_kretprobe(sel_write_access) failed: %d\n", ret);
         sf_unregister_all();
         return ret;
     }
-    sf_access_rp_ok = 1;
     active++;
 
     if (sf_status_page) {
-        ret = register_kretprobe(&sf_status_rp);
+        ret = sf_register_status_probes();
         if (ret == 0) {
-            sf_status_rp_ok = 1;
-            active++;
+            active += 2;
         } else {
-            sf_status_page = 0;
-            _printk("\001" "6sf_core: optional probe sel_open_handle_status skipped (%d)\n", ret);
+            _printk("\001" "6sf_core: optional status probes skipped (%d)\n", ret);
         }
     }
 
@@ -1920,7 +2033,7 @@ int sf_core_init_impl(void)
     }
 
     _printk("\001" "6sf_core: active (%d/%lu probes, lock-free native passthrough, features=0x%x)\n",
-            active, (unsigned long)(SF_PROBE_COUNT + 2 + 4),
+            active, (unsigned long)(SF_PROBE_COUNT + 3 + 4),
             READ_ONCE(sf_features));
     return 0;
 }
@@ -1980,22 +2093,22 @@ __asm__(
     ".size sp_acc_r_tramp, .-sp_acc_r_tramp\n"
 
     ".balign 4\n"
-    ".word 0xf4cf8cc7\n"
-    ".global sp_st_e_tramp\n"
-    ".type sp_st_e_tramp, @function\n"
-    "sp_st_e_tramp:\n"
+    ".word 0xc073bc77\n"
+    ".global sp_two_pre_tramp\n"
+    ".type sp_two_pre_tramp, @function\n"
+    "sp_two_pre_tramp:\n"
     "    bti c\n"
-    "    b sp_st_e\n"
-    ".size sp_st_e_tramp, .-sp_st_e_tramp\n"
+    "    b sp_two_pre\n"
+    ".size sp_two_pre_tramp, .-sp_two_pre_tramp\n"
 
     ".balign 4\n"
-    ".word 0xf4cf8cc7\n"
-    ".global sp_st_r_tramp\n"
-    ".type sp_st_r_tramp, @function\n"
-    "sp_st_r_tramp:\n"
+    ".word 0xc073bc77\n"
+    ".global sp_stat_file_pre_tramp\n"
+    ".type sp_stat_file_pre_tramp, @function\n"
+    "sp_stat_file_pre_tramp:\n"
     "    bti c\n"
-    "    b sp_st_r\n"
-    ".size sp_st_r_tramp, .-sp_st_r_tramp\n"
+    "    b sp_stat_file_pre\n"
+    ".size sp_stat_file_pre_tramp, .-sp_stat_file_pre_tramp\n"
 
     ".balign 4\n"
     ".word 0xf4cf8cc7\n"

@@ -1,7 +1,7 @@
 # KSU SELinux Oracle Filter (`ksu_sf_core`)
 
 - **作者 / Author**: `shibosuya`
-- **版本 / Version**: `v2.1.5` (`versionCode=215`)
+- **版本 / Version**: `v2.1.11` (`versionCode=2111`)
 - **适用环境**: 官方 KernelSU 及衍生分支（如 FinaSU），支持 Android 12~17 全系列 GKI KMI 自动匹配加载（arm64-v8a）
 
 ## 模块简介
@@ -20,11 +20,11 @@
    - `selinux_setprocattr`（覆盖 `/proc/self/attr/{current,exec,fscreate,sockcreate,keycreate}`）；
    - `selinux_inode_setxattr`（校验 `name == "security.selinux"`，自动兼容 Linux 5.10 与 5.15+ 的参数偏移）；
    - `selinux_setselfattr`（覆盖 Linux 6.8+ 的 `lsm_set_self_attr` 系统调用）；
-   - `sel_open_handle_status`（`kretprobe`）：完全放行原生 `sel_open_handle_status`（保留原生 `status_lock`、`wchan` 与全部原生 `read`/`mmap` ABI 校验），仅在返回给 App 时将 `filp->private_data` 指向预分配的只读初始状态页（按内核版本精确对齐原厂值：Linux `< 6.10` 为 `sequence=0, policyload=0`，Linux `>= 6.10` 为 `sequence=4, policyload=1`，其余 `version=1, enforcing=1, deny_unknown=1`），完全不动内核全局状态、对 root 与系统守护进程零影响。
+   - `sel_read_handle_status` + `sel_mmap_handle_status`（无状态 kprobe 对）：完全放行原生 `sel_open_handle_status`（保留原生 `status_lock`、`wchan` 与全部原生 `read`/`mmap` ABI 校验），在每次 read/mmap 进入时把 `filp->private_data` 指向预分配的只读初始状态页（按内核版本精确对齐原厂值：Linux `< 6.10` 为 `sequence=0, policyload=0`，Linux `>= 6.10` 为 `sequence=4, policyload=1`，其余 `version=1, enforcing=1, deny_unknown=1`），完全不动内核全局状态、对 root 与系统守护进程零影响。
    - **反检测探针（IDs 64-69，v2.1.5 新增）**：`sel_write_access` 入口追加**跨进程域探测拦截**（ID 64：App UID 探测 `system_server`/`zygote`/`su` 等 20 个敏感域时目标改写为伪不存在类型，avc 查询返回 `-EINVAL`，与"类型不存在"不可区分）；`kgsl_ioctl`（`kretprobe`，ID 65：KGSL 属性 ioctl `0x81/0x83/0x84` 的 GPU 槽位计数/对象信息/中断计数对 App 清零）；`show_map_vma`（`kretprobe`，ID 66：App 读取 `/proc/PID/maps` 时匿名可执行段 `r-xp`/`rwxp` 降为 `r--p`/`rw-p`）；`proc_tgid_io_accounting`（`kretprobe`，ID 67/69：App 读取 zygote 族 `/proc/PID/io` 时 `read_bytes`/`write_bytes` 数字清零）；`proc_pid_smaps_show`（`kretprobe`，ID 69：`smaps` 中 Scudo 区域名左移改写为 `malloc` 形态，抹除分配器篡改残渣）；`oem_worker` 家族（ID 68：oem_worker/oem_worker_exec/oem_worker_prop/oem_worker_service/oem_service/oem_prop/oem_fsck 七个私有域名加入探测拦截名单与兜底净化表，防硬格机残留域对 App 可见）。五项全部仅对 App UID 生效、root/系统进程零影响，探针注册失败自动降级为被动模式不致命。
 3. **自动解除冲突**：针对内置 PR#4094 `selinux_hide` 的衍生版（如 FinaSU），启动与 Action 加载前自动执行 `/data/adb/ksud feature set 4 0` 关闭冲突特性；纯官方版本自动忽略。
 4. **多 GKI KMI 自动匹配**：按 `uname -r` 自动匹配 `ko/<kmi>.ko`（支持 `android12-5.10` 至 `android17-6.18-kg6` 共 9 个 KMI），优先使用 `ksud insmod` 自动适配小版本 `vermagic`。
-5. **反检测特性热开关（IDs 64-69）**：`/sys/module/sf_core/parameters/features`（`0644`）接受十六进制位掩码 `1=proc_domain_guard(64) 2=kgsl_slot_hide(65) 4=anon_maps_hide(66) 8=zygote_acct_clean(67/69) 16=oem_worker_invisible(68)`，默认全开 `0x1f`，可单独关闭某项排查误报；`cat` 读取当前值。
+5. **反检测特性热开关（IDs 64-69）**：`/sys/module/sf_core/parameters/features`（`0644`）接受十六进制位掩码 `1=proc_domain_guard(64) 2=kgsl_slot_hide(65) 4=anon_maps_hide(66) 8=zygote_acct_clean(67/69) 16=oem_worker_invisible(68)`，默认 `0x1d`（KGSL ID 65 默认关，其余四位开），可单独关闭某项排查误报；`cat` 读取当前值。
 
 ## 全系列 GKI 一键云编译（GitHub Actions）
 
@@ -38,10 +38,10 @@
 
 ## 安装与使用
 
-- **安装**：在 KernelSU / FinaSU 管理器中直接刷入 `ksu-selinux-filter-v2.1.5-universal.zip`，重启生效，或点击模块卡片 **Action** 即时热加载并同步策略差异。
+- **安装**：在 KernelSU / FinaSU 管理器中直接刷入 `ksu-selinux-filter-v2.1.11-universal.zip`，重启生效，或点击模块卡片 **Action** 即时热加载并同步策略差异。
 - **热开关**：点击 **Action** 在「热卸载 / 热加载并同步」间切换，模块描述栏实时显示匹配的 KMI 及生效的动态规则数量（`types=N edges=M`）。
 - **查看当前动态规则（root）**：`cat /sys/module/sf_core/parameters/rules`
-- **反检测特性开关（root）**：`cat /sys/module/sf_core/parameters/features`（读取）；`echo 0xf > /sys/module/sf_core/parameters/features`（写入，十六进制位掩码：`1`=proc_domain_guard、`2`=kgsl_slot_hide、`4`=anon_maps_hide、`8`=zygote_acct_clean，默认 `0x1f` 全开，可单项关闭排查误报）
+- **反检测特性开关（root）**：`cat /sys/module/sf_core/parameters/features`（读取）；`echo 0x1f > /sys/module/sf_core/parameters/features`（写入，十六进制位掩码：`1`=proc_domain_guard、`2`=kgsl_slot_hide、`4`=anon_maps_hide、`8`=zygote_acct_clean，默认 `0x1d`（KGSL 关，全开为 `0x1f`），可单项关闭排查误报）
 - **手动在线重同步规则（root）**：`/data/adb/modules/ksu_sf_core/bin/sepolicy-diff --apply /sys/module/sf_core/parameters/rules`
 - **卸载**：在管理器点击卸载，`uninstall.sh` 自动执行 `rmmod sf_core` 清理钩子。
 
@@ -50,6 +50,55 @@
 - 感谢 [Lun-OS](https://github.com/Lun-OS) 的启发与相关工作支持。
 - 多版本 GKI 云编译环境基于 [Ylarod/ddk](https://github.com/Ylarod/ddk)（`ghcr.io/ylarod/ddk-min`）。
 - 本项目采用 [GPL-2.0](LICENSE) 开源协议。
+
+## v2.1.11 变更
+
+- **修 xperms 变长跳过**（P0）：`r_skip_avtab_item` 不再硬编码跳 34 字节，改为读 `u8 specified + u8 driver + u32 len` 后按 `6 + 4*len` 变长跳过（含 `len > 32` 上限校验）。此前硬编码 34 字节与任何真实 xperms 长度都不匹配，只要策略含一条 allowxperm（ioctl 白名单），avtab 游标即错位、后续规则全部错读。
+- **修 `pr_info_ratelimited` 字符串裸换行**（编译错误）：字符串字面量内误嵌字面换行（ISO C 约束违例），会把 STD/CI 路径的 9 个 .ko 编译搞崩；改为单行 `\n` 转义。
+- **触发 CI 全量重编 9 个 .ko**：此前 v2.1.8/v2.1.9/v2.1.10 的内核侧修复均停留在源码层、未重编进二进制；本版随 tag 推送重跑 DDK 矩阵，产出含全部内核侧修复的 .ko。
+
+## v2.1.10 变更
+
+- **修 xperms 判定掩码**（P1）：`r_skip_avtab_item` 的 xperms 标记位在 `spec` 高位（`AVTAB_XPERMS = 0xE000`），原 `0x0700`→`0x0f00` 均错位；改为 `spec & 0xE000U`。否则真实策略中的 allowxperm（ioctl 白名单）条目被按 4 字节 datum 读、游标每条约少跳 30 字节，整个 avtab 遍历错位、属性展开静默退化、边高估。
+- **修 cred 字段名错误**（P2）：`get_current_uid_val` 原把 0x0c 当 euid、0x10 当 gid，实为 gid、suid；改为读 uid/gid/suid 做金丝雀上界校验。
+- **KGSL 默认关的文档统一 + 失败日志**（P3）：`copy_to_user_nofault` 返回非 0 时打 rate-limited 日志，不再静默失败；README 默认值改为「0x1d（KGSL 关），0x1f 全开」。
+- **删除无效的 `: > "$PARAM"` 空操作**（P4）：sysfs 参数写入是 echo 语义，`.set` 对空串不做事，清表由 diff 输出首行 `CLEAR_ALL` 完成。
+
+## v2.1.9 变更
+
+- **修 `avd.seqno` 归一化死代码**（A1，本版已核对为修复态）。
+- **修 `proc_domain_guard` 短域名失效**（A2）：`pa->l2 < 5` 闸门挡掉 `su`/`init`/`adbd`/`artd`，下限改 `2`。
+- **默认关闭 KGSL 反检测 ID 65**（B1）：`sf_kgsl_scrub_user()` 在 kretprobe 返回处理中调用可睡眠的 `access_remote_vm`（sleep-in-atomic oops 隐患），`sf_features` 默认去 `SF_FEAT_KGSL_HIDE`（0x1f→0x1d）。
+- **修 freestanding 分支假状态页泄漏**（B2）：`sf_free_status_page()` 补 `__free_pages(order=0)`。
+- **加 ABI 偏移一致性自检**（B3）：`get_current_uid_val()` 读 uid/euid/gid 做上界校验，偏移失效保守返回非 App。
+- **修 EN 行锁外追加竞态**（C1）：`service.sh`/`post-fs-data.sh` 的 `EN:` 追加移入锁内。
+- **修文档与实现不一致**（C2）：探针 10 实为 `sel_read_handle_status`+`sel_mmap_handle_status` 无状态 kprobe 对。
+- **sepolicy-diff 健壮性**（D1/D2/D3）：`run_binary_diff` 补 munmap；reader 先判 `r->p > r->len`；xperms `0x0700`→`0x0f00`。
+- **sf_core 边界修正**（E1/E2）：`sf_io_scrub` 标签后跳过全部空白；`streq_sec_selinux` 只比 16 字节并显式判 `s[i]=='\0'`。
+
+> `sf_core.c` 修复需 CI 重编 9 个 `.ko` 才生效；`bin/sepolicy-diff` 已本地重编。
+
+## v2.1.8 变更
+
+- 修复 `avd.seqno` 归一化死代码：原 `normalize_access_seqno()` 按 6 字段/5 空格计数，但内核 `sel_write_access` 实际输出 `"%x %x %x %x %u"`（5 字段/4 空格：allowed auditallow auditdeny seqno flags），导致 `spaces < 5` 恒真、seqno 从不归一化；改为按 4 空格定位第 4 字段（seqno）归一化为 `1`。
+- 修复 KGSL 反检测探针的 sleep-in-atomic：`sf_kgsl_scrub_user()` 原用 `access_remote_vm(FOLL_FORCE)`，会走 get_user_pages 可睡眠，在 kretprobe 原子上下文有 oops 隐患；改用 `copy_to_user_nofault()`（关 pagefault、绝不睡眠，缺页返回 -EFAULT）。
+- 修复假状态页泄漏（含 freestanding 分支）：`sf_free_status_page()` 在 `__KERNEL_STD_BUILD__` 外补齐 `__free_pages()` 真正释放，不再只置空指针；接入卸载与 `sf_register_status_probes` 失败路径。
+- 修复 `smaps_show` Scudo 改写越界：原 `"scudo" -> "malloc"` 6 字节左移插入会在 `seq_file` 满缓冲时溢出破坏 `m->count`；改为等长 `"scudo" -> "alloc"`（5→5）。
+- 重编 `bin/sepolicy-diff`（freestanding arm64 静态）。
+- `.ko` 二进制需 CI/DDK 全量重编方含上述内核侧修复（本地仅 6.6 KMI 头文件）。
+
+## v2.1.7 变更
+
+- action 热卸载成功后恢复内置 feature 4（`ksud feature set 4 1`），避免热卸载后模块与内置 selinux_hide 双重失效。
+- `rules` 参数写入前加 `mkdir` 原子锁（`.rules.lock`，150 次 × 0.1s 超时），消除后台复扫与手动 Action 并发时互相清空规则。
+- 打包强制包含 `customize.sh`（修复 sf_core 合并包缺失该文件导致的安装期无权限/无 KMI 预检）。
+
+## v2.1.6 变更
+
+- 修复 KMI 匹配正则：Android 17 `6.18.21` 的 kg 解析错误与大写 `KG` 失配，改为 `-[kK][gG]` + 兜底前缀匹配。
+- 加载失败自动恢复内置 feature 4（`ksud feature set 4 1`），卸载时同步恢复，避免关闭内置 selinux_hide 后模块未装载导致防护归零。
+- `description` 写入前对 `\ & |` 转义，防止 `sed` 替换串注入/截断。
+- `service.sh` 仅在 sf_core 已加载时才关闭内置 feature 4。
 
 ## v2.1.5 变更
 

@@ -1,7 +1,7 @@
 #!/system/bin/sh
 SKIPUNZIP=0
 
-ui_print "- Installing sf_core v2.1.5"
+ui_print "- Installing sf_core v2.1.11"
 
 ARCH_ABI="$(getprop ro.product.cpu.abi)"
 KVER="$(uname -r)"
@@ -17,8 +17,8 @@ esac
 
 detect_ko() {
   _mm="$(echo "$KVER" | sed -n 's/^\([0-9]*\.[0-9]*\)\..*/\1/p')"
-  _av="$(echo "$KVER" | sed -n 's/.*-\(android[0-9]*\)-\([0-9]*\).*/\1/p')"
-  _kg="$(echo "$KVER" | sed -n 's/.*-\(android[0-9]*\)-\([0-9]*\).*/\2/p')"
+  _av="$(echo "$KVER" | sed -n 's/.*-\(android[0-9]*\).*/\1/p')"
+  _kg="$(echo "$KVER" | sed -n 's/.*-[kK][gG]\([0-9]*\).*/\1/p')"
 
   if [ -n "$_av" ] && [ -n "$_mm" ]; then
     if [ -n "$_kg" ] && [ -f "$MODPATH/ko/${_av}-${_mm}-kg${_kg}.ko" ]; then
@@ -29,6 +29,9 @@ detect_ko() {
       echo "$MODPATH/ko/${_av}-${_mm}.ko"
       return 0
     fi
+    for _f in "$MODPATH"/ko/${_av}-${_mm}*.ko; do
+      [ -f "$_f" ] && { echo "$_f"; return 0; }
+    done
   fi
   if [ -f "$MODPATH/sf_core.ko" ]; then
     echo "$MODPATH/sf_core.ko"

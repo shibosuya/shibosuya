@@ -224,7 +224,7 @@ struct reader {
 
 static u32 r_u32(struct reader *r)
 {
-    if (r->err || r->len - r->p < 4) { r->err = 1; return 0; }
+    if (r->err || r->p > r->len || r->len - r->p < 4) { r->err = 1; return 0; }
     const u8 *b = r->d + r->p;
     r->p += 4;
     return (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
@@ -239,7 +239,7 @@ static u64 r_u64(struct reader *r)
 
 static u16 r_u16(struct reader *r)
 {
-    if (r->err || r->len - r->p < 2) { r->err = 1; return 0; }
+    if (r->err || r->p > r->len || r->len - r->p < 2) { r->err = 1; return 0; }
     const u8 *b = r->d + r->p;
     r->p += 2;
     return (u16)((u16)b[0] | ((u16)b[1] << 8));
@@ -247,7 +247,7 @@ static u16 r_u16(struct reader *r)
 
 static const char *r_bytes(struct reader *r, size_t n)
 {
-    if (r->err || n > r->len - r->p) { r->err = 1; return ""; }
+    if (r->err || r->p > r->len || n > r->len - r->p) { r->err = 1; return ""; }
     const char *ptr = (const char *)(r->d + r->p);
     r->p += n;
     return ptr;
@@ -258,7 +258,7 @@ static void r_skip_ebitmap(struct reader *r)
     (void)r_u32(r); /* mapsize */
     (void)r_u32(r); /* highbit */
     u32 count = r_u32(r);
-    if (r->err || (u64)count * 12ULL > r->len - r->p) { r->err = 1; return; }
+    if (r->err || r->p > r->len || (u64)count * 12ULL > r->len - r->p) { r->err = 1; return; }
     r->p += (size_t)count * 12UL;
 }
 
@@ -318,8 +318,12 @@ static void r_skip_avtab_item(struct reader *r, u32 *out_st, u32 *out_tt, u32 *o
     u16 tc = r_u16(r);
     u16 spec = r_u16(r);
     u32 datum = 0;
-    if (spec & 0x0700U) { /* AVTAB_XPERMS */
-        (void)r_bytes(r, 34);
+    u32 xlen;
+    if (spec & 0xE000U) { /* AVTAB_XPERMS = 0x2000|0x4000|0x8000 */
+        (void)r_bytes(r, 2);   /* u8 specified + u8 driver */
+        xlen = r_u32(r);       /* u32 len = number of u32 perm words */
+        if (xlen > 32U) { r->err = 1; return; } /* AVTAB_EXTENDED_PERMS_LEN */
+        (void)r_bytes(r, (size_t)xlen * 4UL);
     } else {
         datum = r_u32(r);
     }
@@ -1104,15 +1108,23 @@ static int run_binary_diff(const char *stock_path, const char *live_path)
 
     if (read_entire_file(stock_path, &sbuf, &slen_b) != 0)
         return -1;
-    if (read_entire_file(live_path, &lbuf, &llen_b) != 0)
+    if (read_entire_file(live_path, &lbuf, &llen_b) != 0) {
+        sc6(SYS_munmap, (u64)sbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
         return -1;
+    }
 
     mem_zero(&spol, sizeof(spol));
     mem_zero(&lpol, sizeof(lpol));
-    if (parse_policy_header_and_syms(sbuf, slen_b, &spol) != 0)
+    if (parse_policy_header_and_syms(sbuf, slen_b, &spol) != 0) {
+        sc6(SYS_munmap, (u64)sbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
+        sc6(SYS_munmap, (u64)lbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
         return -1;
-    if (parse_policy_header_and_syms(lbuf, llen_b, &lpol) != 0)
+    }
+    if (parse_policy_header_and_syms(lbuf, llen_b, &lpol) != 0) {
+        sc6(SYS_munmap, (u64)sbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
+        sc6(SYS_munmap, (u64)lbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
         return -1;
+    }
 
     /* Decode type_attr_map for attribute / typeattribute equivalence (non-fatal if unsupported) */
     parse_post_avtab_type_attr_map(&spol);
@@ -1459,6 +1471,8 @@ static int run_binary_diff(const char *stock_path, const char *live_path)
     }
 
     out_str("COMMIT\n");
+    sc6(SYS_munmap, (u64)sbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
+    sc6(SYS_munmap, (u64)lbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
     return 0;
 }
 

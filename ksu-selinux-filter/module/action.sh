@@ -4,12 +4,28 @@ PROP="$MODDIR/module.prop"
 MODNAME="sf_core"
 PARAM="/sys/module/${MODNAME}/parameters/rules"
 DIFFBIN="$MODDIR/bin/sepolicy-diff"
+LOCK="$MODDIR/.rules.lock"
 KVER="$(uname -r)"
 BASE_DESC="无锁原生透传 SELinux 动态差异过滤（by shibosuya）：自动对比出厂与实时策略，14 路探针隔离 App 视图（10 基础 + 4 反检测探针覆盖五项 ID 64-68），已自动关闭内置 feature 4。"
 
+acquire_lock() {
+  _n=0
+  while ! mkdir "$LOCK" 2>/dev/null; do
+    _n=$((_n + 1))
+    [ "$_n" -ge 150 ] && return 1
+    sleep 0.1
+  done
+  return 0
+}
+
+release_lock() {
+  rmdir "$LOCK" 2>/dev/null
+}
+
 update_desc() {
   [ -f "$PROP" ] || return 0
-  sed -i "s#^description=.*#description=$1#" "$PROP" 2>/dev/null
+  _d="$(printf '%s' "$1" | sed 's/[\\&|]/\\&/g')"
+  sed -i "s|^description=.*|description=${_d}|" "$PROP" 2>/dev/null
 }
 
 disable_builtin_selinux_hide() {
@@ -18,10 +34,16 @@ disable_builtin_selinux_hide() {
   fi
 }
 
+restore_builtin_selinux_hide() {
+  if [ -x /data/adb/ksud ]; then
+    /data/adb/ksud feature set 4 1 >/dev/null 2>&1 || true
+  fi
+}
+
 resolve_ko() {
   _mm="$(echo "$KVER" | sed -n 's/^\([0-9]*\.[0-9]*\)\..*/\1/p')"
-  _av="$(echo "$KVER" | sed -n 's/.*-\(android[0-9]*\)-\([0-9]*\).*/\1/p')"
-  _kg="$(echo "$KVER" | sed -n 's/.*-\(android[0-9]*\)-\([0-9]*\).*/\2/p')"
+  _av="$(echo "$KVER" | sed -n 's/.*-\(android[0-9]*\).*/\1/p')"
+  _kg="$(echo "$KVER" | sed -n 's/.*-[kK][gG]\([0-9]*\).*/\1/p')"
 
   if [ -n "$_av" ] && [ -n "$_mm" ]; then
     if [ -n "$_kg" ] && [ -f "$MODDIR/ko/${_av}-${_mm}-kg${_kg}.ko" ]; then
@@ -32,6 +54,9 @@ resolve_ko() {
       echo "$MODDIR/ko/${_av}-${_mm}.ko"
       return 0
     fi
+    for _f in "$MODDIR"/ko/${_av}-${_mm}*.ko; do
+      [ -f "$_f" ] && { echo "$_f"; return 0; }
+    done
   fi
   if [ -f "$MODDIR/sf_core.ko" ]; then
     echo "$MODDIR/sf_core.ko"
@@ -42,16 +67,15 @@ resolve_ko() {
 
 apply_rules() {
   if [ -x "$DIFFBIN" ] && [ -w "$PARAM" ]; then
-    # sepolicy-diff --apply 以 O_WRONLY（无 O_TRUNC）写入参数文件：
-    # 先清空再注入，避免上一次更长的规则内容残留尾巴被重复解析
-    : > "$PARAM" 2>/dev/null || true
-    "$DIFFBIN" --apply "$PARAM" 2>&1 || true
-    # EN 行必须追加（>>）写入，与 service.sh/post-fs-data.sh 一致：
-    # 截断重写（>）会把刚注入的规则全部清掉
-    if [ -r /sys/fs/selinux/enforce ]; then
-      printf 'EN:%s\n' "$(cat /sys/fs/selinux/enforce 2>/dev/null)" >> "$PARAM" 2>/dev/null || true
+    if acquire_lock; then
+      : > "$PARAM" 2>/dev/null || true
+      "$DIFFBIN" --apply "$PARAM" 2>&1 || true
+      if [ -r /sys/fs/selinux/enforce ]; then
+        printf 'EN:%s\n' "$(cat /sys/fs/selinux/enforce 2>/dev/null)" >> "$PARAM" 2>/dev/null || true
+      fi
+      release_lock
     fi
-    cat "$PARAM" 2>/dev/null | head -n 20
+    head -n 20 "$PARAM" 2>/dev/null
     STAT="$(head -n 1 "$PARAM" 2>/dev/null)"
   fi
 }
@@ -60,6 +84,7 @@ if grep -qE "^${MODNAME} " /proc/modules 2>/dev/null; then
   echo "- Unloading ${MODNAME}..."
   if rmmod "$MODNAME" 2>&1; then
     echo "- Unloaded successfully."
+    restore_builtin_selinux_hide
     update_desc "[已暂停] 模块已通过 Action 热卸载，再次点击可重新加载（by shibosuya）"
   else
     echo "! rmmod failed."
@@ -85,6 +110,7 @@ else
     update_desc "[已生效:${KMI_TAG}${STAT:+ ($STAT)}] ${BASE_DESC}"
   else
     echo "! insmod failed. Check dmesg for vermagic/CRC details."
+    restore_builtin_selinux_hide
     update_desc "[加载失败:${KMI_TAG}] 请检查 dmesg 输出（uname -r: ${KVER}）"
     exit 1
   fi
