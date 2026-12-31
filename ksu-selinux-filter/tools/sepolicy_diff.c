@@ -5,7 +5,7 @@
  * Compares the device's stock read-only SELinux binary policy
  * (/{odm,vendor,system,system_ext,product}/etc/selinux/precompiled_sepolicy, /sepolicy)
  * against the live kernel policy (/sys/fs/selinux/policy) and emits dynamic filter rules
- * for selinux_filter.ko:
+ * for sf_core.ko:
  *   CLEAR_ALL                 (exact binary diff mode; preserves OEM stock types like `su`)
  *   T:<added_type_name>
  *   E:<stock_stype>,<stock_ttype>,<tclass_id>,<added_perm_mask_hex>
@@ -644,7 +644,15 @@ static int parse_policy_header_and_syms(const u8 *buf, size_t len, struct parsed
  * Non-fatal on error: leaves pol->has_type_attr = 0 and caller gracefully degrades to concrete diff. */
 static void parse_post_avtab_type_attr_map(struct parsed_policy *pol)
 {
-    if (pol->ver < 20U || pol->ver > 34U || pol->max_type == 0 || pol->ocon_num > 12U)
+    if (pol->ver < 20U) {
+        err_str("sepolicy-diff: policy ver too old for type_attr_map\n");
+        return;
+    }
+    if (pol->ver > 36U) {
+        err_str("sepolicy-diff: policy ver unknown, skipping attr expansion\n");
+        return;
+    }
+    if (pol->max_type == 0 || pol->ocon_num > 12U)
         return;
 
     struct reader r = { pol->av_start, pol->av_rem, 0, 0 };
@@ -831,7 +839,10 @@ static void parse_post_avtab_type_attr_map(struct parsed_policy *pol)
     if (r.err) return;
 
     /* Sanity: type_attr_map_array should reach end of policy cleanly */
-    if (r.p != r.len) return;
+    if (r.p != r.len) {
+        err_str("sepolicy-diff: type_attr_map trailing bytes mismatch, skipping attr expansion\n");
+        return;
+    }
 
     u32 *t2a_off = (u32 *)xalloc((pol->max_type + 2U) * sizeof(u32));
     u32 *t2a_ids = (u32 *)xalloc((total + 1U) * sizeof(u32));

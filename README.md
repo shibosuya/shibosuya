@@ -3,7 +3,7 @@
 面向官方 KernelSU 的 **SELinux 动态差异过滤内核模块（LKM）+ 用户态策略差异引擎**。
 
 - 作者：`shibosuya`
-- 最新版本：**v2.1.15**
+- 最新版本：**v2.1.16**
 - 支持环境：官方 KernelSU 及衍生分支（如 FinaSU），Android 12 ~ 17 全系列 GKI KMI 自动匹配（arm64-v8a）
   - 9 个 KMI：`android12-5.10` / `android13-5.10` / `android13-5.15` / `android14-5.15` / `android14-6.1` / `android15-6.6` / `android16-6.12` / `android17-6.18-kg5` / `android17-6.18-kg6`
 
@@ -24,8 +24,8 @@
 
 ## 安装
 
-在 KernelSU / FinaSU 管理器中刷入 Release 的 `ksu-selinux-filter-v2.1.15-universal.zip`，重启生效。
+在 KernelSU / FinaSU 管理器中刷入 Release 的 `ksu-selinux-filter-v2.1.16-universal.zip`，重启生效。
 
-- 最新 Release: <https://github.com/shibosuya/shibosuya/releases/tag/v2.1.15>
+- 最新 Release: <https://github.com/shibosuya/shibosuya/releases/tag/v2.1.16>
 - 完整文档: [`ksu-selinux-filter/README.md`](ksu-selinux-filter/README.md)
 - 协议: GPL-2.0（`ksu-selinux-filter/LICENSE`）

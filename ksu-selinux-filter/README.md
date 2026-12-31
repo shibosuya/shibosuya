@@ -1,7 +1,7 @@
 # KSU SELinux Oracle Filter (`ksu_sf_core`)
 
 - **作者 / Author**: `shibosuya`
-- **版本 / Version**: `v2.1.15` (`versionCode=2115`)
+- **版本 / Version**: `v2.1.16` (`versionCode=2116`)
 - **适用环境**: 官方 KernelSU 及衍生分支（如 FinaSU），支持 Android 12~17 全系列 GKI KMI 自动匹配加载（arm64-v8a）
 
 ## 模块简介
@@ -48,10 +48,19 @@
 ## 致谢与协议
 
 - **上游基线**：[wqhlgr888/ksu-selinux-filter](https://github.com/wqhlgr888/ksu-selinux-filter)（v2.0.4：零预设动态策略差异引擎 + 10 路无锁原生透传探针）。
-- 本项目 = 上游基线 + shibosuya 的 `ksu_sf_core`（v2.1.5：+4 路反检测探针，共 14 路，ID 64-69）合并后进行重构优化、增强隐蔽性（v2.1.6 → v2.1.15）。
+- 本项目 = 上游基线 + shibosuya 的 `ksu_sf_core`（v2.1.5：+4 路反检测探针，共 14 路，ID 64-69）合并后进行重构优化、增强隐蔽性（v2.1.6 → v2.1.16）。
 - 感谢 [Lun-OS](https://github.com/Lun-OS) 的启发与相关工作支持。
 - 多版本 GKI 云编译环境基于 [Ylarod/ddk](https://github.com/Ylarod/ddk)（`ghcr.io/ylarod/ddk-min`）。
 - 本项目采用 [GPL-2.0](LICENSE) 开源协议。
+
+## v2.1.16 变更
+
+- **修 `avd.seqno` 归一化定位错位**（P1，v2.1.8 引入）：内核 `sel_write_access` 输出为 `"%x %x %x %x %u %x"` 六字段（allowed、0xffffffff、auditallow、auditdeny、seqno、flags），seqno 是**第 5 个字段**，边界是第 4/5 个空格。v2.1.8 误改为 3/4（改写的是 auditdeny），本版恢复上游原版的 `spaces==4/5`。
+- `sf_io_scrub` 标签扫描边界 `i+8 < count` → `i+22 < count`（最长标签 `cancelled_write_bytes:` 22 字节）。
+- `sf_features_set` 写入超出 `0x1f` 的位时打 rate-limited 告警（不再静默截断），日志值改用截断后的实际值。
+- `.rules.lock` 加 stale 兜底：15s 超时后若 lock 目录龄 ≥30s 则清除重试一次，仍失败打日志退出（不再静默跳过 apply）。
+- `parse_post_avtab_type_attr_map`：ver 上限 34 → 36（接纳新 policy 版本尝试），`r.p != r.len` 与 ver 过界时输出 stderr 原因（不再静默放弃属性展开）。
+- `tools/sepolicy_diff.c` 头注释旧模块名 `selinux_filter.ko` → `sf_core.ko`。
 
 ## v2.1.15 变更
 

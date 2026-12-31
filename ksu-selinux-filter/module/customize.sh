@@ -1,7 +1,7 @@
 #!/system/bin/sh
 SKIPUNZIP=0
 
-ui_print "- Installing sf_core v2.1.15"
+ui_print "- Installing sf_core v2.1.16"
 
 ARCH_ABI="$(getprop ro.product.cpu.abi)"
 KVER="$(uname -r)"

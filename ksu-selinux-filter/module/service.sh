@@ -11,7 +11,15 @@ acquire_lock() {
   _n=0
   while ! mkdir "$LOCK" 2>/dev/null; do
     _n=$((_n + 1))
-    [ "$_n" -ge 150 ] && return 1
+    # stale lock: lockdir older than 30s without a live holder -> remove
+    if [ "$_n" -ge 150 ]; then
+      _age=$(( $(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || date +%s) ))
+      if [ "${_age:-0}" -ge 30 ] 2>/dev/null; then
+        rmdir "$LOCK" 2>/dev/null && continue
+      fi
+      echo "sf_core: .rules.lock busy/stale, skip apply" >&2
+      return 1
+    fi
     sleep 0.1
   done
   return 0

@@ -828,7 +828,8 @@ static void sf_io_scrub(struct seq_file *m)
 
     if (!buf || count < 32)
         return;
-    for (i = 0; i + 8 < count; i++) {
+    /* longest label is "cancelled_write_bytes:" (21 chars + ':') */
+    for (i = 0; i + 22 < count; i++) {
         /* labels start at buf[0] or right after a newline */
         if (i != 0 && buf[i - 1] != '\n')
             continue;
@@ -1141,18 +1142,21 @@ static size_t normalize_access_seqno(char *buf, size_t rv)
     size_t tok_start = 0, tok_end = 0;
     size_t old_len, diff, new_rv;
 
+    /* sel_write_access prints "%x %x %x %x %u %x" (6 fields):
+     * allowed, 0xffffffff, auditallow, auditdeny, seqno, flags.
+     * seqno is the 5th field -> bounded by the 4th and 5th spaces. */
     for (i = 0; i < rv; i++) {
         if (buf[i] == ' ') {
             spaces++;
-            if (spaces == 3) {
+            if (spaces == 4) {
                 tok_start = i + 1;
-            } else if (spaces == 4) {
+            } else if (spaces == 5) {
                 tok_end = i;
                 break;
             }
         }
     }
-    if (spaces < 4 || tok_end <= tok_start)
+    if (spaces < 5 || tok_end <= tok_start)
         return rv;
 
     old_len = tok_end - tok_start;
@@ -1846,9 +1850,12 @@ static int sf_features_set(const char *val, const struct kernel_param *kp)
     ret = kstrtoul(val, 16, &v);
     if (ret)
         return ret;
+    if (v & ~0x1fUL)
+        pr_info_ratelimited("sf_core: features=0x%lx has unsupported bits, masked to 0x%x\n",
+                             v, (unsigned int)(v & 0x1fU));
     WRITE_ONCE(sf_features, (unsigned int)(v & 0x1fU));
     pr_info("sf_core: features=0x%x (proc_guard=%d kgsl_hide=%d anon_maps=%d zygote_acct=%d oem_worker=%d)\n",
-            (unsigned int)v,
+            (unsigned int)(v & 0x1fU),
             (v & 1) ? 1 : 0, (v & 2) ? 1 : 0, (v & 4) ? 1 : 0, (v & 8) ? 1 : 0, (v & 16) ? 1 : 0);
     return 0;
 }
