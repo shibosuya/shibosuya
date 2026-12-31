@@ -112,7 +112,8 @@ jobs:
           M=ksu-selinux-filter
           STAGE="$(mktemp -d)"
           cp $M/module/module.prop $M/module/customize.sh $M/module/post-fs-data.sh $M/module/service.sh $M/module/action.sh $M/module/uninstall.sh "$STAGE/"
-          cp $M/README.md "$STAGE/"
+          cp $M/README.md $M/update.json $M/LICENSE $M/build_gki618.sh "$STAGE/"
+          cp -r $M/src $M/tools "$STAGE/"
           mkdir -p "$STAGE/ko" "$STAGE/bin"
           cp dist_ko/*.ko "$STAGE/ko/"
           cp dist_bin/sepolicy-diff "$STAGE/bin/sepolicy-diff"

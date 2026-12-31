@@ -1,6 +1,6 @@
 {
-  "version": "v2.1.14",
-  "versionCode": 2114,
-  "zip_url": "https://github.com/shibosuya/shibosuya/releases/download/v2.1.14/ksu-selinux-filter-v2.1.14-universal.zip",
-  "changelog": "v2.1.14: 清掉误提交的陈旧 v2.1.5 zip（复核对 hash 的假象来源），workflow 打包产物改到 dist/ 只挂新包。\nv2.1.13: 修 5.10/5.15 编译失败：copy_to_user_nofault 是 Linux 5.19+ API，加版本守卫并前移声明；9 个 .ko 经 CI 全量重编成功。\nv2.1.12: xperms 跳过改按内核 avtab_extended_perms 定长 1026 字节；修 workflow 位置（移到仓库根 .github/workflows/）。\nv2.1.11: 修 xperms 变长跳过与 pr_info_ratelimited 裸换行编译错误。"
+  "version": "v2.1.15",
+  "versionCode": 2115,
+  "zip_url": "https://github.com/shibosuya/shibosuya/releases/download/v2.1.15/ksu-selinux-filter-v2.1.15-universal.zip",
+  "changelog": "v2.1.15: 修 xperms 掩码 0xE000->0x0700、跳过 1026->34（内核 avtab.h: AVTAB_XPERMS=0x0700, extended_perms_data=u32[8]）；修 build_gki618.sh 残留；zip 补 update.json。\nv2.1.14: 清掉误提交的陈旧 v2.1.5 zip（复核对 hash 的假象来源），workflow 打包产物改到 dist/ 只挂新包。\nv2.1.13: 修 5.10/5.15 编译失败：copy_to_user_nofault 是 Linux 5.19+ API，加版本守卫并前移声明；9 个 .ko 经 CI 全量重编成功。\nv2.1.12: xperms 跳过改按内核 avtab_extended_perms 定长 1026 字节；修 workflow 位置（移到仓库根 .github/workflows/）。\nv2.1.11: 修 xperms 变长跳过与 pr_info_ratelimited 裸换行编译错误。"
 }

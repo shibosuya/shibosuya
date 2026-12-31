@@ -1,7 +1,7 @@
 # KSU SELinux Oracle Filter (`ksu_sf_core`)
 
 - **作者 / Author**: `shibosuya`
-- **版本 / Version**: `v2.1.14` (`versionCode=2114`)
+- **版本 / Version**: `v2.1.15` (`versionCode=2115`)
 - **适用环境**: 官方 KernelSU 及衍生分支（如 FinaSU），支持 Android 12~17 全系列 GKI KMI 自动匹配加载（arm64-v8a）
 
 ## 模块简介
@@ -24,7 +24,7 @@
    - **反检测探针（IDs 64-69，v2.1.5 新增）**：`sel_write_access` 入口追加**跨进程域探测拦截**（ID 64：App UID 探测 `system_server`/`zygote`/`su` 等 20 个敏感域时目标改写为伪不存在类型，avc 查询返回 `-EINVAL`，与"类型不存在"不可区分）；`kgsl_ioctl`（`kretprobe`，ID 65：KGSL 属性 ioctl `0x81/0x83/0x84` 的 GPU 槽位计数/对象信息/中断计数对 App 清零）；`show_map_vma`（`kretprobe`，ID 66：App 读取 `/proc/PID/maps` 时匿名可执行段 `r-xp`/`rwxp` 降为 `r--p`/`rw-p`）；`proc_tgid_io_accounting`（`kretprobe`，ID 67/69：App 读取 zygote 族 `/proc/PID/io` 时 `read_bytes`/`write_bytes` 数字清零）；`proc_pid_smaps_show`（`kretprobe`，ID 69：`smaps` 中 Scudo 区域名左移改写为 `malloc` 形态，抹除分配器篡改残渣）；`oem_worker` 家族（ID 68：oem_worker/oem_worker_exec/oem_worker_prop/oem_worker_service/oem_service/oem_prop/oem_fsck 七个私有域名加入探测拦截名单与兜底净化表，防硬格机残留域对 App 可见）。五项全部仅对 App UID 生效、root/系统进程零影响，探针注册失败自动降级为被动模式不致命。
 3. **自动解除冲突**：针对内置 PR#4094 `selinux_hide` 的衍生版（如 FinaSU），启动与 Action 加载前自动执行 `/data/adb/ksud feature set 4 0` 关闭冲突特性；纯官方版本自动忽略。
 4. **多 GKI KMI 自动匹配**：按 `uname -r` 自动匹配 `ko/<kmi>.ko`（支持 `android12-5.10` 至 `android17-6.18-kg6` 共 9 个 KMI），优先使用 `ksud insmod` 自动适配小版本 `vermagic`。
-5. **反检测特性热开关（IDs 64-69）**：`/sys/module/sf_core/parameters/features`（`0644`）接受十六进制位掩码 `1=proc_domain_guard(64) 2=kgsl_slot_hide(65) 4=anon_maps_hide(66) 8=zygote_acct_clean(67/69) 16=oem_worker_invisible(68)`，默认 `0x1d`（KGSL ID 65 默认关，其余四位开），可单独关闭某项排查误报；`cat` 读取当前值。
+5. **反检测特性热开关（IDs 64-69）**：`/sys/module/sf_core/parameters/features`（`0600`）接受十六进制位掩码 `1=proc_domain_guard(64) 2=kgsl_slot_hide(65) 4=anon_maps_hide(66) 8=zygote_acct_clean(67/69) 16=oem_worker_invisible(68)`，默认 `0x1d`（KGSL ID 65 默认关，其余四位开），可单独关闭某项排查误报；`cat` 读取当前值。
 
 ## 全系列 GKI 一键云编译（GitHub Actions）
 
@@ -41,22 +41,42 @@
 - **安装**：在 KernelSU / FinaSU 管理器中直接刷入 `ksu-selinux-filter-v2.1.14-universal.zip`，重启生效，或点击模块卡片 **Action** 即时热加载并同步策略差异。
 - **热开关**：点击 **Action** 在「热卸载 / 热加载并同步」间切换，模块描述栏实时显示匹配的 KMI 及生效的动态规则数量（`types=N edges=M`）。
 - **查看当前动态规则（root）**：`cat /sys/module/sf_core/parameters/rules`
-- **反检测特性开关（root）**：`cat /sys/module/sf_core/parameters/features`（读取）；`echo 0x1f > /sys/module/sf_core/parameters/features`（写入，十六进制位掩码：`1`=proc_domain_guard、`2`=kgsl_slot_hide、`4`=anon_maps_hide、`8`=zygote_acct_clean，默认 `0x1d`（KGSL 关，全开为 `0x1f`），可单项关闭排查误报）
+- **反检测特性开关（root）**：`cat /sys/module/sf_core/parameters/features`（读取）；`echo 0x1f > /sys/module/sf_core/parameters/features`（写入，十六进制位掩码：`1`=proc_domain_guard、`2`=kgsl_slot_hide、`4`=anon_maps_hide、`8`=zygote_acct_clean、`16`=oem_worker_invisible(68)，默认 `0x1d`（KGSL 关，全开为 `0x1f`），可单项关闭排查误报）
 - **手动在线重同步规则（root）**：`/data/adb/modules/ksu_sf_core/bin/sepolicy-diff --apply /sys/module/sf_core/parameters/rules`
 - **卸载**：在管理器点击卸载，`uninstall.sh` 自动执行 `rmmod sf_core` 清理钩子。
 
 ## 致谢与协议
 
 - **上游基线**：[wqhlgr888/ksu-selinux-filter](https://github.com/wqhlgr888/ksu-selinux-filter)（v2.0.4：零预设动态策略差异引擎 + 10 路无锁原生透传探针）。
-- 本项目 = 上游基线 + shibosuya 的 `ksu_sf_core`（v2.1.5：+4 路反检测探针，共 14 路，ID 64-69）合并后进行重构优化、增强隐蔽性（v2.1.6 → v2.1.14）。
+- 本项目 = 上游基线 + shibosuya 的 `ksu_sf_core`（v2.1.5：+4 路反检测探针，共 14 路，ID 64-69）合并后进行重构优化、增强隐蔽性（v2.1.6 → v2.1.15）。
 - 感谢 [Lun-OS](https://github.com/Lun-OS) 的启发与相关工作支持。
 - 多版本 GKI 云编译环境基于 [Ylarod/ddk](https://github.com/Ylarod/ddk)（`ghcr.io/ylarod/ddk-min`）。
 - 本项目采用 [GPL-2.0](LICENSE) 开源协议。
 
+## v2.1.15 变更
+
+- **修 xperms 判定掩码**（P0）：`AVTAB_XPERMS` = `AVTAB_XPERMS_ALLOWED|AVTAB_XPERMS_AUDITALLOW|AVTAB_XPERMS_DONTAUDIT` = `0x0100|0x0200|0x0400` = **`0x0700`**（Linux avtab.h 原文；`0x8000` 只是 `AVTAB_ENABLED`）。上一版写的 `0xE000` 是错的。
+- **修 xperms 跳过长度**（P0）：磁盘上的 xperms 记录 = `u8 specified` + `u8 driver` + `struct extended_perms_data { u32 p[8]; }` = 1 + 1 + 32 = **34 字节**（`avtab_read_item`：next_entry 1B,1B, sizeof(u32)*8）。上一版写 2+256*4=1026 是错的（`extended_perms_data.p` 是 u32[8] 不是 256）。
+- 修 `build_gki618.sh` 改名残留：`module/selinux_filter.ko` → `module/sf_core.ko`，并补 `mkdir -p module`。
+- 打包补回 `update.json`（在线更新元数据），并带 `src/`、`tools/`、`build_gki618.sh`、`LICENSE` 便于复现。
+- 文档：README `versionCode` 对齐、features 权限改 0600、位掩码表补 `16=oem_worker_invisible(68)`。
+
 ## v2.1.14 变更
 
-- **修 xperms 定长跳过**：`r_skip_avtab_item` 不再读“长度前缀”再算跳数，改按内核 `avtab_extended_perms` 的固定写盘尺寸 `u8 specified + u8 driver + u32 perms[AVTAB_EXTENDED_PERMS_LEN=256]` = 2 + 1024 = **1026 字节**一次性跳过。此前 6+4*len 把 `perms[0]` 误当长度字段，仍会错位。
-- **修复 CI 触发根因**：`.ko` 构建 workflow 原放在 `ksu-selinux-filter/.github/workflows/` 子目录，GitHub Actions 只认仓库根 `.github/workflows/`，故此前多个版本 tag 从未触发重编；已移到仓库根并修正为 `ksu-selinux-filter/` 前缀路径。
+- 删除仓库根误提交的陈旧 `ksu-selinux-filter-v2.1.5-universal.zip`（旧 .ko；被 release 通配符一并挂出，是「.ko hash 未变」误判的来源）。
+- workflow 打包产物改到 `dist/`，`upload-artifact` 与 release 附件只取 `dist/` 新包。
+- 重写 update.json changelog；版本 v2.1.14 / 2114。
+
+## v2.1.13 变更
+
+- 修 5.10/5.15 编译失败：`copy_to_user_nofault` 是 Linux 5.19+ API（5.10/5.15 无此符号）→ 加 `LINUX_VERSION_CODE >= KERNEL_VERSION(5,19,0)` 版本守卫；`long __nf` 声明前移消 C90 混合声明报错。
+- CI 全量重编 9 个 .ko 成功。
+
+## v2.1.12 变更
+
+- xperms 跳过改为定长（当时取 1026 字节，**尺寸错了，2.1.15 已纠正为 34 字节**）。
+- 修 workflow 位置：移到仓库根 `.github/workflows/`（GitHub Actions 只认根目录）。
+- 去掉 `pr_info_ratelimited` 手写 `\n` 尾。
 
 ## v2.1.11 变更
 

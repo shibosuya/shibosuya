@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT_DIR"
+mkdir -p module
 
 clang --target=aarch64-linux-gnu \
   -O2 -Wall -Wextra \
@@ -14,5 +15,5 @@ clang --target=aarch64-linux-gnu \
   -mcmodel=small \
   -c src/sf_core.c -o module/sf_core.ko
 
-cp -f module/selinux_filter.ko selinux_filter.ko
-echo "Built: $ROOT_DIR/module/selinux_filter.ko ($(stat -c%s module/selinux_filter.ko) bytes)"
+cp -f module/sf_core.ko sf_core.ko
+echo "Built: $ROOT_DIR/module/sf_core.ko ($(stat -c%s module/sf_core.ko) bytes)"
