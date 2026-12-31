@@ -1,7 +1,7 @@
 # KSU SELinux Oracle Filter (`ksu_sf_core`)
 
 - **作者 / Author**: `shibosuya`
-- **版本 / Version**: `v2.1.14` (`versionCode=2113`)
+- **版本 / Version**: `v2.1.14` (`versionCode=2114`)
 - **适用环境**: 官方 KernelSU 及衍生分支（如 FinaSU），支持 Android 12~17 全系列 GKI KMI 自动匹配加载（arm64-v8a）
 
 ## 模块简介
@@ -28,7 +28,7 @@
 
 ## 全系列 GKI 一键云编译（GitHub Actions）
 
-本仓库内置 `.github/workflows/build-release.yml`，直接复用 KernelSU 官方同款 `ghcr.io/ylarod/ddk-min` 轻量容器矩阵：
+仓库根 `.github/workflows/build-sf-core.yml` 内置 9 个 KMI 的矩阵构建，直接复用 KernelSU 官方同款 `ghcr.io/ylarod/ddk-min` 轻量容器矩阵：
 
 ## 本地单版本编译
 
