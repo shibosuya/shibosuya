@@ -1,0 +1,6 @@
+{
+  "version": "v2.1.5",
+  "versionCode": 215,
+  "zip_url": "https://github.com/shibosuya/shibosuya/releases/download/v2.1.5/ksu-selinux-filter-v2.1.5-universal.zip",
+  "changelog": "v2.1.5: 合并 wqhlgr888 上游 + shibosuya 14 路探针反检测；修复 fallback 模式丢失 boot-default 脏边导致 B9 neverallow 检出；rules 写入改为先清空再注入 + EN 行追加"
+}

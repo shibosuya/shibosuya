@@ -1,0 +1,2 @@
+obj-m += sf_core.o
+ccflags-y += -D__KERNEL_STD_BUILD__ -O2 -Wall $(call cc-disable-warning, unused-but-set-variable)

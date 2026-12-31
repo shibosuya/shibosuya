@@ -1,0 +1,15 @@
+*.zip
+*.ko
+*.o
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+*.order
+*.symvers
+.tmp_versions/
+out/
+dist_ko/
+dist_bin/
+module/ko/
+module/bin/
