@@ -150,9 +150,33 @@ static void write_fd_all(int fd, const char *buf, size_t len)
     }
 }
 
+/* Diagnostics counters (reported on stderr at exit when non-zero) */
+static u32 g_str_drop = 0; /* str hash table full: entries silently lost before */
+static u32 g_av_drop = 0;  /* av hash table full: edges silently lost before */
+
 static void err_str(const char *s)
 {
     write_fd_all(2, s, slen(s));
+}
+
+static void err_u32(u32 v)
+{
+    char tmp[16];
+    size_t n = 0;
+    if (v == 0) { write_fd_all(2, "0", 1); return; }
+    while (v > 0) { tmp[n++] = (char)('0' + (v % 10U)); v /= 10U; }
+    while (n > 0) write_fd_all(2, &tmp[--n], 1);
+}
+
+static void report_diag(void)
+{
+    if (g_str_drop || g_av_drop) {
+        err_str("sepolicy-diff: WARN hash table overflow: str_drops=");
+        err_u32(g_str_drop);
+        err_str(" av_drops=");
+        err_u32(g_av_drop);
+        err_str("\n");
+    }
 }
 
 /* Simple bump allocator backed by anonymous mmap (96 MB max) */
@@ -167,12 +191,16 @@ static void *xalloc(size_t sz)
         arena_cap = 96UL * 1024UL * 1024UL;
         i64 p = sc6(SYS_mmap, 0, arena_cap, PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS, (u64)-1, 0);
-        if (p < 0 && p > -4096)
+        if (p < 0 && p > -4096) {
+            err_str("sepolicy-diff: arena mmap failed\n");
             sc6(SYS_exit_group, 2, 0, 0, 0, 0, 0);
+        }
         arena_base = (u8 *)p;
     }
-    if (arena_off + sz > arena_cap || sz > arena_cap)
+    if (arena_off + sz > arena_cap || sz > arena_cap) {
+        err_str("sepolicy-diff: arena exhausted (96MB)\n");
         sc6(SYS_exit_group, 3, 0, 0, 0, 0, 0);
+    }
     void *ptr = arena_base + arena_off;
     arena_off += sz;
     return ptr;
@@ -370,6 +398,7 @@ static void str_ht_put(struct str_slot *ht, const char *k, u32 klen, u32 val)
         }
         idx = (idx + 1U) & (STR_HT_SIZE - 1U);
     }
+    g_str_drop++;
 }
 
 static int str_ht_get(const struct str_slot *ht, const char *k, u32 klen, u32 *out)
@@ -428,6 +457,7 @@ static void av_ht_or(struct av_slot *ht, u64 key, u32 mask)
         }
         idx = (idx + 1U) & (AV_HT_SIZE - 1U);
     }
+    g_av_drop++;
 }
 
 static u32 av_ht_get(const struct av_slot *ht, u64 key)
@@ -1599,13 +1629,78 @@ static int run_module_rule_fallback(const char *live_path)
     return 0;
 }
 
+static void stats_policy(const char *tag, struct parsed_policy *pol)
+{
+    out_str(tag);
+    out_str(": ver=");
+    out_u32_dec(pol->ver);
+    out_str(" max_type=");
+    out_u32_dec(pol->max_type);
+    out_str(" max_class=");
+    out_u32_dec(pol->max_class);
+    out_str(" av_nel=");
+    out_u32_dec(pol->av_nel);
+    out_str(" ocon_num=");
+    out_u32_dec(pol->ocon_num);
+    out_str(" type_attr=");
+    out_u32_dec((u32)(pol->has_type_attr ? 1 : 0));
+    out_str(" t2a_total=");
+    out_u32_dec(pol->t2a_total);
+    out_str("\n");
+}
+
+/* Read-only self check: parse both policies and print structural counters. */
+static int run_stats(const char *stock_path, const char *live_path)
+{
+    u8 *sbuf = 0, *lbuf = 0;
+    size_t slen_b = 0, llen_b = 0;
+    struct parsed_policy spol, lpol;
+    int rc = 0;
+
+    if (read_entire_file(stock_path, &sbuf, &slen_b) != 0) {
+        err_str("sepolicy-diff: --stats: cannot read stock policy\n");
+        return -1;
+    }
+    if (read_entire_file(live_path, &lbuf, &llen_b) != 0) {
+        err_str("sepolicy-diff: --stats: cannot read live policy\n");
+        sc6(SYS_munmap, (u64)sbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
+        return -1;
+    }
+    mem_zero(&spol, sizeof(spol));
+    mem_zero(&lpol, sizeof(lpol));
+    if (parse_policy_header_and_syms(sbuf, slen_b, &spol) != 0) {
+        err_str("sepolicy-diff: --stats: stock policy parse failed\n");
+        rc = -1;
+    } else {
+        stats_policy("stock", &spol);
+    }
+    if (parse_policy_header_and_syms(lbuf, llen_b, &lpol) != 0) {
+        err_str("sepolicy-diff: --stats: live policy parse failed\n");
+        rc = -1;
+    } else {
+        parse_post_avtab_type_attr_map(&lpol);
+        stats_policy("live", &lpol);
+    }
+    write_fd_all(1, out_buf, out_len);
+    sc6(SYS_munmap, (u64)sbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
+    sc6(SYS_munmap, (u64)lbuf, MAX_POLICY_FILE_SIZE, 0, 0, 0, 0);
+    return rc;
+}
+
 static int main_impl(int argc, char **argv)
 {
     const char *stock_path = 0;
     const char *live_path = "/sys/fs/selinux/policy";
     const char *apply_path = 0;
+    int stats_mode = 0;
 
-    if (argc == 3 && streq(argv[1], "--apply")) {
+    if (argc == 2 && streq(argv[1], "--stats")) {
+        stats_mode = 1;
+    } else if (argc == 4 && streq(argv[1], "--stats")) {
+        stats_mode = 1;
+        stock_path = argv[2];
+        live_path = argv[3];
+    } else if (argc == 3 && streq(argv[1], "--apply")) {
         apply_path = argv[2];
     } else if (argc == 5 && streq(argv[1], "--apply")) {
         apply_path = argv[2];
@@ -1615,12 +1710,18 @@ static int main_impl(int argc, char **argv)
         stock_path = argv[1];
         live_path = argv[2];
     } else if (argc != 1) {
-        err_str("usage: sepolicy-diff [--apply <sysfs_param>] [stock_pol live_pol]\n");
+        err_str("usage: sepolicy-diff [--apply <sysfs_param>] [--stats] [stock_pol live_pol]\n");
         return 1;
     }
 
     if (!stock_path)
         stock_path = find_stock_policy();
+
+    if (stats_mode) {
+        int rc = run_stats(stock_path ? stock_path : "/dev/null", live_path);
+        report_diag();
+        return (rc == 0) ? 0 : 5;
+    }
 
     if (stock_path) {
         if (run_binary_diff(stock_path, live_path) != 0) {
@@ -1644,6 +1745,7 @@ static int main_impl(int argc, char **argv)
     } else {
         write_fd_all(1, out_buf, out_len);
     }
+    report_diag();
     return 0;
 }
 

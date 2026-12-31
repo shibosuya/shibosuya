@@ -1,7 +1,7 @@
 # KSU SELinux Oracle Filter (`ksu_sf_core`)
 
 - **作者 / Author**: `shibosuya`
-- **版本 / Version**: `v2.1.16` (`versionCode=2116`)
+- **版本 / Version**: `v2.1.17` (`versionCode=2117`)
 - **适用环境**: 官方 KernelSU 及衍生分支（如 FinaSU），支持 Android 12~17 全系列 GKI KMI 自动匹配加载（arm64-v8a）
 
 ## 模块简介
@@ -43,15 +43,24 @@
 - **查看当前动态规则（root）**：`cat /sys/module/sf_core/parameters/rules`
 - **反检测特性开关（root）**：`cat /sys/module/sf_core/parameters/features`（读取）；`echo 0x1f > /sys/module/sf_core/parameters/features`（写入，十六进制位掩码：`1`=proc_domain_guard、`2`=kgsl_slot_hide、`4`=anon_maps_hide、`8`=zygote_acct_clean、`16`=oem_worker_invisible(68)，默认 `0x1d`（KGSL 关，全开为 `0x1f`），可单项关闭排查误报）
 - **手动在线重同步规则（root）**：`/data/adb/modules/ksu_sf_core/bin/sepolicy-diff --apply /sys/module/sf_core/parameters/rules`
+- **只读自检（root）**：`/data/adb/modules/ksu_sf_core/bin/sepolicy-diff --stats`（打印 stock/live 策略版本、类型数、avtab 条目等结构计数）
 - **卸载**：在管理器点击卸载，`uninstall.sh` 自动执行 `rmmod sf_core` 清理钩子。
 
 ## 致谢与协议
 
 - **上游基线**：[wqhlgr888/ksu-selinux-filter](https://github.com/wqhlgr888/ksu-selinux-filter)（v2.0.4：零预设动态策略差异引擎 + 10 路无锁原生透传探针）。
-- 本项目 = 上游基线 + shibosuya 的 `ksu_sf_core`（v2.1.5：+4 路反检测探针，共 14 路，ID 64-69）合并后进行重构优化、增强隐蔽性（v2.1.6 → v2.1.16）。
+- 本项目 = 上游基线 + shibosuya 的 `ksu_sf_core`（v2.1.5：+4 路反检测探针，共 14 路，ID 64-69）合并后进行重构优化、增强隐蔽性（v2.1.6 → v2.1.17）。
 - 感谢 [Lun-OS](https://github.com/Lun-OS) 的启发与相关工作支持。
 - 多版本 GKI 云编译环境基于 [Ylarod/ddk](https://github.com/Ylarod/ddk)（`ghcr.io/ylarod/ddk-min`）。
 - 本项目采用 [GPL-2.0](LICENSE) 开源协议。
+
+## v2.1.17 变更
+
+- `sepolicy-diff`：`xalloc` 失败前先向 stderr 打印原因（arena mmap 失败 / 96 MB arena 耗尽），不再无声退出。
+- `sepolicy-diff`：`str_ht_put` / `av_ht_or` 表满时计数（`g_str_drop` / `g_av_drop`），退出时在 stderr 报告，不再静默丢键。
+- `sepolicy-diff`：新增 `--stats` 只读自检（`sepolicy-diff --stats [stock live]`），输出两份策略的 ver / max_type / max_class / av_nel / ocon_num / type_attr / t2a_total，用于确认包与策略解析是否正常。
+- `sf_core`：`sp_self_pre` 增加指针/尺寸守卫（非空、8 字节对齐、`0x20 < size <= 65536`）；`streq_sec_selinux` 增加低地址拒绝。
+- `sf_core`：`MODULE_INFO(build_rev, "v2.1.17")`，`modinfo sf_core` 可确认重编版本。
 
 ## v2.1.16 变更
 

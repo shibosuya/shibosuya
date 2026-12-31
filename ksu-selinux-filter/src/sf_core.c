@@ -296,7 +296,7 @@ static inline int streq_sec_selinux(const char *s)
     static const char target[] = "security.selinux";
     size_t i;
 
-    if (!s)
+    if (!s || (u64)(unsigned long)s < 4096UL)
         return 0;
     for (i = 0; i < sizeof(target) - 1; i++) {
         if (s[i] != target[i])
@@ -1357,7 +1357,12 @@ SF_STATIC int sp_self_pre(struct kprobe *p, struct pt_regs *regs)
 
     ctx = (u8 *)regs->regs[1];
     total_size = (size_t)(u32)regs->regs[2];
-    if (!ctx || total_size <= 0x20)
+    /* lsm_ctx lives in a kernel copy (memdup_user) -> plain deref is PAN-safe.
+     * Still validate shape so a malformed syscall cannot make us read out of
+     * bounds: non-null, 8-byte aligned, sane size. */
+    if (!ctx || (u64)(unsigned long)ctx < 4096UL || ((u64)(unsigned long)ctx & 7ULL))
+        return 0;
+    if (total_size <= 0x20 || total_size > 65536U)
         return 0;
 
     ctx_len = *(const u64 *)(ctx + 0x18);
@@ -1970,6 +1975,7 @@ module_exit(sf_core_exit);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("wqhlgr");
 MODULE_DESCRIPTION("sf_core: vendor policy sync helper");
+MODULE_INFO(build_rev, "v2.1.17");
 #else
 
 __attribute__((section(".init.text"), used))

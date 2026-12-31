@@ -1,6 +1,6 @@
 {
-  "version": "v2.1.16",
-  "versionCode": 2116,
-  "zip_url": "https://github.com/shibosuya/shibosuya/releases/download/v2.1.16/ksu-selinux-filter-v2.1.16-universal.zip",
-  "changelog": "v2.1.16: 修 avd.seqno 归一化定位(内核 6 字段输出，seqno 是第 5 字段，spaces 3/4->4/5)；sf_io_scrub 边界 8->22；features 高位截断告警；.rules.lock 30s stale 兜底；type_attr_map ver 上限放宽到 36 且不再静默失败。\nv2.1.15: 修 xperms 掩码 0xE000->0x0700、跳过 1026->34（内核 avtab.h: AVTAB_XPERMS=0x0700, extended_perms_data=u32[8]）；修 build_gki618.sh 残留；zip 补 update.json。\nv2.1.14: 清掉误提交的陈旧 v2.1.5 zip（复核对 hash 的假象来源），workflow 打包产物改到 dist/ 只挂新包。\nv2.1.13: 修 5.10/5.15 编译失败：copy_to_user_nofault 是 Linux 5.19+ API，加版本守卫并前移声明；9 个 .ko 经 CI 全量重编成功。\nv2.1.12: xperms 跳过改按内核 avtab_extended_perms 定长 1026 字节；修 workflow 位置（移到仓库根 .github/workflows/）。\nv2.1.11: 修 xperms 变长跳过与 pr_info_ratelimited 裸换行编译错误。"
+  "version": "v2.1.17",
+  "versionCode": 2117,
+  "zip_url": "https://github.com/shibosuya/shibosuya/releases/download/v2.1.17/ksu-selinux-filter-v2.1.17-universal.zip",
+  "changelog": "v2.1.17: 打磨 —— xalloc 失败前先打 stderr；str/av 哈希表满计数并 stderr 报告；探针指针/尺寸守卫；新增 --stats 只读自检；MODULE_INFO(build_rev)。\nv2.1.16: 修 avd.seqno 归一化定位(内核 6 字段输出，seqno 是第 5 字段，spaces 3/4->4/5)；sf_io_scrub 边界 8->22；features 高位截断告警；.rules.lock 30s stale 兜底；type_attr_map ver 上限放宽到 36 且不再静默失败。\nv2.1.15: 修 xperms 掩码 0xE000->0x0700、跳过 1026->34（内核 avtab.h: AVTAB_XPERMS=0x0700, extended_perms_data=u32[8]）；修 build_gki618.sh 残留；zip 补 update.json。\nv2.1.14: 清掉误提交的陈旧 v2.1.5 zip（复核对 hash 的假象来源），workflow 打包产物改到 dist/ 只挂新包。\nv2.1.13: 修 5.10/5.15 编译失败：copy_to_user_nofault 是 Linux 5.19+ API，加版本守卫并前移声明；9 个 .ko 经 CI 全量重编成功。\nv2.1.12: xperms 跳过改按内核 avtab_extended_perms 定长 1026 字节；修 workflow 位置（移到仓库根 .github/workflows/）。\nv2.1.11: 修 xperms 变长跳过与 pr_info_ratelimited 裸换行编译错误。"
 }
