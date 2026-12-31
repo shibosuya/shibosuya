@@ -318,12 +318,11 @@ static void r_skip_avtab_item(struct reader *r, u32 *out_st, u32 *out_tt, u32 *o
     u16 tc = r_u16(r);
     u16 spec = r_u16(r);
     u32 datum = 0;
-    u32 xlen;
     if (spec & 0xE000U) { /* AVTAB_XPERMS = 0x2000|0x4000|0x8000 */
-        (void)r_bytes(r, 2);   /* u8 specified + u8 driver */
-        xlen = r_u32(r);       /* u32 len = number of u32 perm words */
-        if (xlen > 32U) { r->err = 1; return; } /* AVTAB_EXTENDED_PERMS_LEN */
-        (void)r_bytes(r, (size_t)xlen * 4UL);
+        /* On-disk avtab_extended_perms is FIXED-size, no length prefix:
+         * u8 specified + u8 driver + u32 perms[AVTAB_EXTENDED_PERMS_LEN=256]
+         * = 2 + 1024 = 1026 bytes. */
+        (void)r_bytes(r, 2U + 256U * 4U);
     } else {
         datum = r_u32(r);
     }

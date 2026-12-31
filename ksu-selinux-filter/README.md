@@ -1,7 +1,7 @@
 # KSU SELinux Oracle Filter (`ksu_sf_core`)
 
 - **作者 / Author**: `shibosuya`
-- **版本 / Version**: `v2.1.11` (`versionCode=2111`)
+- **版本 / Version**: `v2.1.12` (`versionCode=2112`)
 - **适用环境**: 官方 KernelSU 及衍生分支（如 FinaSU），支持 Android 12~17 全系列 GKI KMI 自动匹配加载（arm64-v8a）
 
 ## 模块简介
@@ -38,7 +38,7 @@
 
 ## 安装与使用
 
-- **安装**：在 KernelSU / FinaSU 管理器中直接刷入 `ksu-selinux-filter-v2.1.11-universal.zip`，重启生效，或点击模块卡片 **Action** 即时热加载并同步策略差异。
+- **安装**：在 KernelSU / FinaSU 管理器中直接刷入 `ksu-selinux-filter-v2.1.12-universal.zip`，重启生效，或点击模块卡片 **Action** 即时热加载并同步策略差异。
 - **热开关**：点击 **Action** 在「热卸载 / 热加载并同步」间切换，模块描述栏实时显示匹配的 KMI 及生效的动态规则数量（`types=N edges=M`）。
 - **查看当前动态规则（root）**：`cat /sys/module/sf_core/parameters/rules`
 - **反检测特性开关（root）**：`cat /sys/module/sf_core/parameters/features`（读取）；`echo 0x1f > /sys/module/sf_core/parameters/features`（写入，十六进制位掩码：`1`=proc_domain_guard、`2`=kgsl_slot_hide、`4`=anon_maps_hide、`8`=zygote_acct_clean，默认 `0x1d`（KGSL 关，全开为 `0x1f`），可单项关闭排查误报）
@@ -50,6 +50,11 @@
 - 感谢 [Lun-OS](https://github.com/Lun-OS) 的启发与相关工作支持。
 - 多版本 GKI 云编译环境基于 [Ylarod/ddk](https://github.com/Ylarod/ddk)（`ghcr.io/ylarod/ddk-min`）。
 - 本项目采用 [GPL-2.0](LICENSE) 开源协议。
+
+## v2.1.12 变更
+
+- **修 xperms 定长跳过**：`r_skip_avtab_item` 不再读“长度前缀”再算跳数，改按内核 `avtab_extended_perms` 的固定写盘尺寸 `u8 specified + u8 driver + u32 perms[AVTAB_EXTENDED_PERMS_LEN=256]` = 2 + 1024 = **1026 字节**一次性跳过。此前 6+4*len 把 `perms[0]` 误当长度字段，仍会错位。
+- **修复 CI 触发根因**：`.ko` 构建 workflow 原放在 `ksu-selinux-filter/.github/workflows/` 子目录，GitHub Actions 只认仓库根 `.github/workflows/`，故此前多个版本 tag 从未触发重编；已移到仓库根并修正为 `ksu-selinux-filter/` 前缀路径。
 
 ## v2.1.11 变更
 

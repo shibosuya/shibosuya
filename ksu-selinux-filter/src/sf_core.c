@@ -624,7 +624,7 @@ static void sf_kgsl_scrub_user(u64 addr, u32 len)
      * instead of triggering a "scheduling while atomic" oops. */
     long __nf = copy_to_user_nofault((void __user *)(unsigned long)addr, zero, len);
     if (__nf)
-        pr_info_ratelimited("sf_core: kgsl scrub copy_to_user_nofault failed (%ld bytes)\n", __nf);
+        pr_info_ratelimited("sf_core: kgsl scrub copy_to_user_nofault failed (%ld bytes)", __nf);
 #else
     /* Freestanding prebuilt path: no safe user write shim; interception is
      * counted and logged only (feature degrades to passive). */
